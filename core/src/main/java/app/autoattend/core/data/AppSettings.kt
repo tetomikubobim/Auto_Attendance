@@ -48,6 +48,21 @@ class AppSettings(context: Context) {
         get() = prefs.getInt("theme_mode", THEME_SYSTEM).coerceIn(THEME_SYSTEM, THEME_DARK)
         set(v) = prefs.edit().putInt("theme_mode", v.coerceIn(THEME_SYSTEM, THEME_DARK)).apply()
 
+    /** 앱을 열 때 보여 줄 잠금 안내 (LockTip 이름). 없으면 null */
+    var pendingLockTip: String?
+        get() = prefs.getString("lock_tip", null)
+        set(v) = prefs.edit().putString("lock_tip", v).apply()
+
+    /** 잠금 안내 창 "다시 보지 않기" */
+    var lockTipMuted: Boolean
+        get() = prefs.getBoolean("lock_tip_muted", false)
+        set(v) = prefs.edit().putBoolean("lock_tip_muted", v).apply()
+
+    /** 화면을 끄자마자 잠기는 걸 본 적 있는지 (그 안내는 한 번만) */
+    var sawInstantLock: Boolean
+        get() = prefs.getBoolean("saw_instant_lock", false)
+        set(v) = prefs.edit().putBoolean("saw_instant_lock", v).apply()
+
     /** 알림 권한(Android 13+)을 처음 켰을 때 한 번 물어봤는지 */
     var askedNotification: Boolean
         get() = prefs.getBoolean("asked_notification", false)

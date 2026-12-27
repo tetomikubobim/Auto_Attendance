@@ -9,12 +9,14 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import app.autoattend.automation.trigger.CheckInNotifier
+import app.autoattend.automation.trigger.LockCheck
 import app.autoattend.automation.update.UpdateChecker
 import app.autoattend.core.data.AppSettings
 import app.autoattend.core.data.CheckInHistory
@@ -44,6 +46,8 @@ class AttendanceService : AccessibilityService() {
 
     private val unlockReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
+            if (i.action == Intent.ACTION_SCREEN_OFF) return onScreenOff()
+            markUnlocked()
             if (i.action != Intent.ACTION_USER_PRESENT) return
             UpdateChecker.checkIfDue(c)   // 하루 한 번
             onUnlocked()
@@ -60,11 +64,39 @@ class AttendanceService : AccessibilityService() {
         overlay = ControlOverlay(this, orchestrator.control)
         // USER_PRESENT 는 시스템 방송이라 NOT_EXPORTED 여도 받는다
         ContextCompat.registerReceiver(
-            this, unlockReceiver, IntentFilter(Intent.ACTION_USER_PRESENT), ContextCompat.RECEIVER_NOT_EXPORTED
+            this, unlockReceiver, IntentFilter(Intent.ACTION_USER_PRESENT).apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+            },
+            ContextCompat.RECEIVER_NOT_EXPORTED
         )
         instance = this
         // 서비스가 켜진 시점에 이미 잠금 해제 상태일 수 있음 (설정에서 방금 켠 경우 등)
-        if (isUsable()) onUnlocked()
+        if (isUsable()) {
+            markUnlocked()
+            onUnlocked()
+        }
+    }
+
+    /** 화면을 끄자마자 잠기는지 봄 (잠금 안내용) */
+    private fun onScreenOff() {
+        val at = SystemClock.elapsedRealtime()
+        val wasUnlocked = unlocked
+        unlocked = false
+        if (screenOffByUs) { screenOffByUs = false; return }   // 우리가 끈 건 원래 바로 잠김
+        scope.launch {
+            delay(LockCheck.CHECK_AFTER_MS)
+            LockCheck.afterScreenOff(this@AttendanceService, wasUnlocked, SystemClock.elapsedRealtime() - at)
+        }
+    }
+
+    @Volatile private var screenOffByUs = false
+
+    /** 화면이 켜진 뒤 잠금이 풀렸는지 (메인 스레드에서만 씀) */
+    private var unlocked = false
+
+    private fun markUnlocked() {
+        if (isUsable()) unlocked = true
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
@@ -133,7 +165,10 @@ class AttendanceService : AccessibilityService() {
             lockAfterRun = false
             // 사용자가 다른 앱을 쓰러 간 거면 화면을 끄면 안 됨 (화면이 꺼져 중단된 거면 이미 꺼져 있음)
             // 화면 끄기 동작은 Android 9(28)부터. 8.x 에서는 시스템 화면 꺼짐 시간에 맡김
-            if (!interrupted && Build.VERSION.SDK_INT >= 28) performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+            if (!interrupted && Build.VERSION.SDK_INT >= 28) {
+                screenOffByUs = true
+                if (!performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)) screenOffByUs = false
+            }
         }
         if (interrupted) {
             // 저절로 다시 시작하지 않음. 알림을 남기고, 사용자가 누르면 이어서
@@ -155,6 +190,8 @@ class AttendanceService : AccessibilityService() {
         val fail = results.count { it.status == CheckInStatus.FAILED }
         toast("출석체크 끝: 성공 $ok" + if (fail > 0) ", 실패 $fail (앱에서 기록 확인)" else "")
     }
+
+    val isRunning: Boolean get() = orchestrator.isRunning
 
     /** 오늘 할 출석체크가 남아 있는지 (예약 알람이 확인용으로 씀) */
     fun hasPending(): Boolean = orchestrator.pending(force = false).isNotEmpty()

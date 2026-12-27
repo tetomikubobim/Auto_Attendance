@@ -7,6 +7,10 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.view.Gravity
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -52,6 +56,8 @@ import androidx.lifecycle.lifecycleScope
 import app.autoattend.automation.AttendanceService
 import app.autoattend.automation.trigger.CheckInNotifier
 import app.autoattend.automation.trigger.CheckInScheduler
+import app.autoattend.automation.trigger.LockCheck
+import app.autoattend.automation.trigger.LockTip
 import app.autoattend.automation.update.UpdateChecker
 import app.autoattend.automation.update.UpdateInstaller
 import app.autoattend.core.data.AppSettings
@@ -168,7 +174,67 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         UpdateChecker.checkIfDue(this)
+        // 알림을 눌러 바로 실행하러 온 거면 스토어로 넘어가니 다음에 앱을 열 때 보여 줌
+        if (!startedRun && AttendanceService.instance?.isRunning != true) LockCheck.take(this)?.let(::showLockTip)
+        startedRun = false
     }
+
+    /** 방금 알림을 눌러 실행을 시작했는지 */
+    private var startedRun = false
+
+    /** 폰이 잠겨서 자동 출석이 안 된(안 될) 이유와 방법 */
+    private fun showLockTip(tip: LockTip) {
+        val why = when (tip) {
+            LockTip.LOCKED_AT_SCHEDULE -> "예약 시간에 폰이 잠겨 있어서 자동으로 못 하고 알림만 보냈어요."
+            LockTip.INSTANT_LOCK -> "화면을 끄자마자 폰이 잠겼어요. 이러면 예약 시간에 자동으로 못 하고 알림만 와요. \"측면 버튼으로 바로 잠금\"이 해제되지 않은 것 같아요."
+        }
+        lockDialog("자동 출석이 안 될 수 있어요", why)
+            .setNeutralButton("다시 보지 않기") { _, _ -> settings.lockTipMuted = true }
+            .show()
+    }
+
+    /** 방법마다 바로 밑에 그 설정으로 가는 버튼을 둠. 버튼을 눌러도 창은 안 닫혀서 돌아와 다음 것을 할 수 있음 */
+    private fun lockDialog(title: String, intro: String): AlertDialog.Builder {
+        val builder = AlertDialog.Builder(this, dialogTheme()).setTitle(title).setNegativeButton("닫기", null)
+        val ctx = builder.context
+        val dp = resources.displayMetrics.density
+        val box = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((24 * dp).toInt(), (12 * dp).toInt(), (24 * dp).toInt(), 0)
+        }
+        fun text(t: String) = TextView(ctx, null, 0, android.R.style.TextAppearance_Material_Subhead).apply { text = t }.also(box::addView)
+        fun button(t: String, key: String) = box.addView(
+            android.widget.Button(ctx, null, android.R.attr.buttonBarButtonStyle).apply {
+                text = t
+                setOnClickListener { openLockSetting(key) }
+            },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                .apply { gravity = Gravity.END; bottomMargin = (8 * dp).toInt() },
+        )
+        text("$intro\n")
+        text(LOCK_PLACE)
+        button("잠금 해제 유지로 이동", "lockscreen_trust_agent")
+        text(LOCK_SIDE_KEY)
+        button("보안 잠금 상세설정으로 이동", "secured_lock_settings")
+        text(LOCK_CAUTION)
+        return builder.setView(ScrollView(ctx).apply { addView(box) })
+    }
+
+    /**
+     * 갤럭시 "잠금화면 및 AOD" 를 열고 key 항목을 강조. 그 안쪽 화면은 다른 앱이 바로 못 엶 (S23 실측).
+     * 다른 폰엔 이 화면이 없을 수 있어 보안 설정으로.
+     */
+    private fun openLockSetting(key: String) {
+        val item = Bundle().apply { putString(":settings:fragment_args_key", key) }
+        val lock = Intent("android.settings.LOCK_SCREEN_SETTINGS")
+            .putExtra(":settings:fragment_args_key", key).putExtra(":settings:show_fragment_args", item)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)   // 열려 있던 설정 화면이 그대로 나오지 않게
+        runCatching { startActivity(lock) }
+            .recoverCatching { startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
+            .onFailure { toast("설정을 열지 못했어요") }
+    }
+
+    private fun lockGuide() = lockDialog("잠금 때문에 안 될 때", LOCK_INTRO).show()
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -180,7 +246,7 @@ class MainActivity : ComponentActivity() {
         if (intent?.getBooleanExtra(CheckInNotifier.EXTRA_RUN_PENDING, false) != true) return
         intent.removeExtra(CheckInNotifier.EXTRA_RUN_PENDING)
         val s = AttendanceService.instance ?: return toast("접근성 서비스를 먼저 켜 주세요")
-        if (s.hasPending()) s.requestRun(force = false)
+        if (s.hasPending()) startedRun = s.requestRun(force = false)
     }
 
     @Composable
@@ -276,6 +342,7 @@ class MainActivity : ComponentActivity() {
                     settings.scheduleEnabled = it
                     if (it && Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
                     CheckInScheduler.sync(this@MainActivity)
+                    if (it && getSystemService(KeyguardManager::class.java).isDeviceSecure) lockGuide()
                 })
             }
             if (on) {
@@ -283,7 +350,7 @@ class MainActivity : ComponentActivity() {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("폰이 잠겨 있으면 자동으로 못 하고 알림만 와요", style = MaterialTheme.typography.bodySmall,
                             color = Color.Gray, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { showGuide("잠금 때문에 안 될 때", LOCK_GUIDE) }) { Text("방법 보기") }
+                        TextButton(onClick = { lockGuide() }) { Text("방법 보기") }
                     }
                 }
                 SwitchRow("폰 사용 중에도 바로 실행", whileInUse) { whileInUse = it; settings.runWhileInUse = it }
@@ -399,19 +466,17 @@ class MainActivity : ComponentActivity() {
         )
         const val LOG_ROWS = 5
         // 메뉴 이름은 One UI 8.5 (S23) 기준
-        val LOCK_GUIDE = """
-            예약 시간에 화면이 꺼져 있어도, 아직 잠기지 않았으면 화면을 켜고 출석해요. 잠겨 있으면 앱이 풀 수 없어서 알림만 보내요.
-
-            잠기지 않게 하는 방법 (갤럭시)
-
-            1. 잠금 해제 유지 (추천)
-            설정 → 잠금화면 및 AOD → 잠금 해제 유지에서 집 같은 신뢰할 수 있는 장소를 추가하세요. 4시간 동안 폰을 안 쓰거나 폰을 껐다 켜면 다시 잠겨요.
-
-            2. 늦게 잠기게 하기
-            설정 → 잠금화면 및 AOD → 보안 잠금 상세설정에서 "측면 버튼으로 바로 잠금"을 끄고 "자동 잠금" 시간을 늘리세요. 그 시간이 지나면 잠기니, 예약 직전까지 폰을 썼을 때만 도움이 돼요.
-
-            이렇게 하면 그동안 다른 사람도 폰을 열 수 있어요. 잠겼을 때는 알림을 눌러 시작하면 돼요.
+        const val LOCK_INTRO = "예약 시간에 화면이 꺼져 있어도, 아직 잠기지 않았으면 화면을 켜고 출석해요. 잠겨 있으면 앱이 풀 수 없어서 알림만 보내요."
+        // 측면 버튼은 신뢰할 수 있는 장소에서도 똑같이 바로 잠금 → 장소와 상관없이 둘 다 추천. 자동 잠금 시간만 장소 밖 이야기
+        val LOCK_PLACE = """
+            1. 신뢰할 수 있는 장소 추가 (추천)
+            "잠금 해제 유지"에서 집처럼 자주 있는 곳을 추가하세요. 단, 4시간 동안 폰을 안 쓰거나 껐다 켜면 잠겨요.
         """.trimIndent()
+        val LOCK_SIDE_KEY = """
+            2. 측면 버튼으로 바로 잠금 해제 (추천)
+            이 설정이 켜져 있으면 신뢰할 수 있는 장소에서도 측면 버튼으로 화면을 끌 때 바로 잠겨요. "보안 잠금 상세설정"에서 끄세요.
+        """.trimIndent()
+        const val LOCK_CAUTION = "신뢰할 수 있는 장소 밖에서는 둘 다 해도 \"자동 잠금\" 시간이 지나면 잠겨요.\n\n잠기지 않는 동안은 다른 사람도 폰을 열 수 있어요."
         val ACCESS_GUIDE = """
             "제한된 설정"이라며 막히면 한 번만 허용해 주세요.
 

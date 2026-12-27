@@ -38,10 +38,14 @@ class ScheduleReceiver : BroadcastReceiver() {
         val km = context.getSystemService(KeyguardManager::class.java)
         when (decide(pm.isInteractive, km.isKeyguardLocked, km.isDeviceLocked, AppSettings(context).runWhileInUse)) {
             FireAction.RUN -> service.requestRun(force = false)
-            FireAction.WAKE -> context.startActivity(
-                Intent(context, WakeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-            FireAction.NOTIFY -> notifyPending(context)
+            FireAction.WAKE -> {
+                LockCheck.atSchedule(context, locked = false)
+                context.startActivity(Intent(context, WakeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            FireAction.NOTIFY -> {
+                if (km.isDeviceLocked) LockCheck.atSchedule(context, locked = true)
+                notifyPending(context, km.isDeviceLocked)
+            }
         }
     }
 
@@ -62,8 +66,8 @@ class ScheduleReceiver : BroadcastReceiver() {
             else -> FireAction.NOTIFY
         }
 
-        fun notifyPending(context: Context) {
-            CheckInNotifier.showPending(context)
+        fun notifyPending(context: Context, locked: Boolean = false) {
+            CheckInNotifier.showPending(context, locked)
         }
     }
 }

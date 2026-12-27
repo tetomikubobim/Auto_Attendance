@@ -25,10 +25,11 @@ object CheckInNotifier {
     /** 앱 화면을 열 때 붙는 표시. 화면 쪽에서 받으면 바로 실행 요청 */
     const val EXTRA_RUN_PENDING = "app.autoattend.extra.RUN_PENDING"
 
-    fun showPending(context: Context) = show(
+    /** locked: 폰이 잠겨 있어서 저절로 못 한 경우 */
+    fun showPending(context: Context, locked: Boolean = false) = show(
         context, ID_PENDING,
         "출석체크 대기 중",
-        "눌러서 출석체크를 시작하세요",
+        if (locked) "폰이 잠겨 있어서 자동으로 못 했어요. 눌러서 시작하세요" else "눌러서 출석체크를 시작하세요",
     )
 
     /** 실행 중 사용자가 끼어들어(화면 꺼짐·다른 앱) 멈춤. 대기 중 알림과 같은 자리를 씀 */
