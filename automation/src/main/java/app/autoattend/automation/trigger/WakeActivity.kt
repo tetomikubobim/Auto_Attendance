@@ -10,7 +10,7 @@ import android.view.WindowManager
 import app.autoattend.automation.AttendanceService
 
 /**
- * 보안 잠금이 없을 때만 쓰는 투명 화면. 알람 앱처럼 화면을 켜고 잠금 화면(스와이프)을 넘긴 뒤
+ * 지금 잠겨 있지 않을 때만 쓰는 투명 화면 (잠금 없음·밀기, 또는 보안 잠금이지만 아직 풀려 있는 때). 알람 앱처럼 화면을 켜고 잠금 화면(스와이프)을 넘긴 뒤
  * 출석체크를 시키고 바로 사라진다. 출석체크가 끝나면 서비스가 화면을 다시 끈다.
  */
 class WakeActivity : Activity() {
@@ -18,7 +18,7 @@ class WakeActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val km = getSystemService(KeyguardManager::class.java)
-        if (km.isDeviceSecure) {   // 그 사이 잠금을 설정했으면 화면을 켜지 않고 알림으로
+        if (km.isDeviceLocked) {   // 그 사이 잠겼으면 PIN 화면을 띄우지 않고 알림으로
             ScheduleReceiver.notifyPending(this)
             finish()
             return
@@ -32,7 +32,8 @@ class WakeActivity : Activity() {
         }
         km.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
             override fun onDismissSucceeded() = start()
-            override fun onDismissError() = fallback()
+            // 넘길 잠금 화면이 없을 때도 오류로 옴 (잠금 없음, 자동 잠금 시간 전) → 풀려 있으면 그냥 실행
+            override fun onDismissError() = if (km.isKeyguardLocked) fallback() else start()
             override fun onDismissCancelled() = fallback()
         })
     }
@@ -42,8 +43,8 @@ class WakeActivity : Activity() {
         Handler(Looper.getMainLooper()).postDelayed({
             val service = AttendanceService.instance
             if (service == null || !service.requestRun(force = false, lockAfter = true)) {
-                // 이미 잠금해제 감지로 실행 중이면 그쪽이 끝나고 화면을 끄게
-                service?.lockAfterCurrentRun()
+                // 이미 잠금해제 감지로 실행 중이면 그쪽이 끝나고 화면을 끄게. 그것도 아니면 못 한 것이므로 알림
+                if (service?.lockAfterCurrentRun() != true) ScheduleReceiver.notifyPending(this)
             }
             finish()
         }, 1_000)

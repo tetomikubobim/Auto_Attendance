@@ -5,7 +5,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
@@ -64,25 +63,21 @@ object CheckInNotifier {
     fun showBoardFull(context: Context, title: String, text: String) =
         show(context, ID_BOARD_FULL, title, text, runPending = false)
 
-    /** 새 버전 나옴. 누르면 view(내려받기 페이지)가 열림. 알림 권한이 없어 못 띄웠으면 false */
-    fun showUpdate(context: Context, version: String, view: Intent): Boolean =
-        show(context, ID_UPDATE, "새 버전이 나왔어요 ($version)", "눌러서 내려받기", runPending = false, open = view)
+    /** 새 버전 나옴. 누르면 앱이 열리고 위쪽 카드에서 업데이트. 알림 권한이 없어 못 띄웠으면 false */
+    fun showUpdate(context: Context, version: String): Boolean =
+        show(context, ID_UPDATE, "새 버전이 나왔어요 ($version)", "눌러서 업데이트하기", runPending = false)
 
     fun cancelPending(context: Context) = NotificationManagerCompat.from(context).cancel(ID_PENDING)
     fun cancelFailed(context: Context) = NotificationManagerCompat.from(context).cancel(ID_FAILED)
 
-    private fun show(
-        context: Context, id: Int, title: String, text: String, runPending: Boolean = true,
-        /** 누르면 열 화면. 없으면 우리 앱 */
-        open: Intent? = null,
-    ): Boolean {
+    private fun show(context: Context, id: Int, title: String, text: String, runPending: Boolean = true): Boolean {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return false
         ensureChannel(context)
-        val target = open ?: context.packageManager.getLaunchIntentForPackage(context.packageName)
+        val open = context.packageManager.getLaunchIntentForPackage(context.packageName)
             ?.also { if (runPending) it.putExtra(EXTRA_RUN_PENDING, true) }
-        val pi = target?.let {
+        val pi = open?.let {
             PendingIntent.getActivity(context, id, it, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         }
         val n = NotificationCompat.Builder(context, CHANNEL)

@@ -2,6 +2,7 @@ package app.autoattend.ui
 
 import android.Manifest
 import android.app.AlertDialog
+import android.app.KeyguardManager
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -45,11 +46,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.lifecycleScope
 import app.autoattend.automation.AttendanceService
 import app.autoattend.automation.trigger.CheckInNotifier
 import app.autoattend.automation.trigger.CheckInScheduler
 import app.autoattend.automation.update.UpdateChecker
+import app.autoattend.automation.update.UpdateInstaller
 import app.autoattend.core.data.AppSettings
 import app.autoattend.core.data.CheckInHistory
 import app.autoattend.core.model.CheckInStatus
@@ -57,7 +61,9 @@ import app.autoattend.core.model.RunResult
 import app.autoattend.core.scenario.ScenarioSource
 import app.autoattend.core.store.StorePlugin
 import app.autoattend.core.store.StoreRegistryProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -108,6 +114,57 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** 업데이트 버튼 상태. null = 가만히, 아니면 버튼에 보여 줄 말 ("확인 중…", "받는 중 30%") */
+    private var updateBusy by mutableStateOf<String?>(null)
+
+    private fun checkUpdate() {
+        if (updateBusy != null) return
+        updateBusy = "확인 중…"
+        lifecycleScope.launch {
+            try {
+                toast(when (UpdateChecker.checkNow(this@MainActivity)) {
+                    UpdateChecker.Result.NEW -> "새 버전이 있어요. 업데이트를 눌러 주세요"
+                    UpdateChecker.Result.LATEST -> "최신 버전이에요"
+                    UpdateChecker.Result.FAILED -> "확인하지 못했어요. 인터넷 연결을 봐 주세요"
+                })
+            } finally {
+                updateBusy = null
+            }
+        }
+    }
+
+    /** 새 버전을 받아 설치 창을 띄움 */
+    private fun startUpdate() {
+        if (updateBusy != null) return
+        if (!UpdateInstaller.allowed(this)) {
+            toast("이 앱의 설치를 허용한 뒤 돌아와서 다시 눌러 주세요")
+            runCatching { startActivity(UpdateInstaller.permissionPage(this)) }.onFailure { openDownloadPage() }
+            return
+        }
+        updateBusy = "받는 중…"
+        lifecycleScope.launch {
+            try {
+                val file = UpdateInstaller.download(this@MainActivity) { p -> runOnUiThread { if (updateBusy != null) updateBusy = "받는 중 $p%" } }
+                // 받는 동안 다른 앱으로 갔으면 갑자기 설치 창을 띄우지 않음
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    startActivity(UpdateInstaller.installPage(this@MainActivity, file))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("AutoAttend", "업데이트 받기 실패", e)
+                toast("받지 못했어요. 내려받기 페이지를 열게요")
+                openDownloadPage()
+            } finally {
+                updateBusy = null
+            }
+        }
+    }
+
+    private fun openDownloadPage() {
+        runCatching { startActivity(UpdateChecker.downloadPage()) }.onFailure { toast("브라우저를 열지 못했어요") }
+    }
+
     override fun onResume() {
         super.onResume()
         UpdateChecker.checkIfDue(this)
@@ -142,12 +199,13 @@ class MainActivity : ComponentActivity() {
             while (true) { delay(1_500); tick++; serviceOn = AttendanceService.isEnabled(this@MainActivity) }
         }
 
+        val newVersion = remember(tick, updateBusy) { UpdateChecker.available(this) }
         LazyColumn(
             Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item { Text("자동 출석체크", style = MaterialTheme.typography.headlineSmall) }
-            tick.let { UpdateChecker.available(this@MainActivity) }?.let { v -> item { UpdateCard(v) } }
+            if (newVersion != null) item { UpdateCard(newVersion) }
             if (!serviceOn) item { ServiceOffCard() }
             items(stores, key = { it.id }) { store ->
                 StoreCard(store, settings, history, tick)
@@ -161,7 +219,7 @@ class MainActivity : ComponentActivity() {
                     Text("전체 실행")
                 }
             }
-            item { SettingsCard(settings, themeMode, onThemeMode) }
+            item { SettingsCard(settings, themeMode, onThemeMode, newVersion) }
 
             val recent = tick.let { history.recent().take(if (showAllLogs) MAX_LOG_ROWS else LOG_ROWS) }
             item {
@@ -179,23 +237,22 @@ class MainActivity : ComponentActivity() {
     private fun UpdateCard(version: String) = Card(Modifier.fillMaxWidth()) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("새 버전 $version", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            Button(onClick = {
-                runCatching { startActivity(UpdateChecker.downloadPage()) }.onFailure { toast("브라우저를 열지 못했어요") }
-            }) { Text("받기") }
+            Button(onClick = { startUpdate() }, enabled = updateBusy == null) { Text(updateBusy ?: "업데이트") }
         }
     }
 
     @Composable
     private fun ServiceOffCard() = Card(Modifier.fillMaxWidth()) {
         val c = LocalStatus.current
-        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("접근성 서비스 꺼짐", color = c.red, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             Button(onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text("켜기") }
         }
+        TextButton(onClick = { showGuide("접근성이 안 켜질 때", ACCESS_GUIDE) }, modifier = Modifier.padding(horizontal = 4.dp)) { Text("안 켜지나요?") }
     }
 
     @Composable
-    private fun SettingsCard(settings: AppSettings, themeMode: Int, onThemeMode: (Int) -> Unit) = Card(Modifier.fillMaxWidth()) {
+    private fun SettingsCard(settings: AppSettings, themeMode: Int, onThemeMode: (Int) -> Unit, newVersion: String?) = Card(Modifier.fillMaxWidth()) {
         var auto by remember { mutableStateOf(settings.autoOnUnlock) }
         var on by remember { mutableStateOf(settings.scheduleEnabled) }
         var minute by remember { mutableIntStateOf(settings.scheduleMinuteOfDay) }
@@ -222,6 +279,13 @@ class MainActivity : ComponentActivity() {
                 })
             }
             if (on) {
+                if (getSystemService(KeyguardManager::class.java).isDeviceSecure) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("폰이 잠겨 있으면 자동으로 못 하고 알림만 와요", style = MaterialTheme.typography.bodySmall,
+                            color = Color.Gray, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { showGuide("잠금 때문에 안 될 때", LOCK_GUIDE) }) { Text("방법 보기") }
+                    }
+                }
                 SwitchRow("폰 사용 중에도 바로 실행", whileInUse) { whileInUse = it; settings.runWhileInUse = it }
                 if (!CheckInScheduler.canExact(this@MainActivity)) {
                     Text("정확한 알람 권한 없음 (몇 분 늦을 수 있음)", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
@@ -235,6 +299,12 @@ class MainActivity : ComponentActivity() {
                         .setSingleChoiceItems(THEME_LABELS, themeMode) { d, which -> onThemeMode(which); d.dismiss() }
                         .show()
                 }) { Text(THEME_LABELS[themeMode]) }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("버전 ${remember { UpdateChecker.installed(this@MainActivity) }}", modifier = Modifier.weight(1f))
+                TextButton(onClick = { if (newVersion != null) startUpdate() else checkUpdate() }, enabled = updateBusy == null) {
+                    Text(updateBusy ?: if (newVersion != null) "$newVersion 업데이트" else "업데이트 확인")
+                }
             }
         }
     }
@@ -313,6 +383,10 @@ class MainActivity : ComponentActivity() {
         if (!s.requestRun(force, onlyStoreId)) toast("이미 실행 중입니다")
     }
 
+    private fun showGuide(title: String, text: String) {
+        AlertDialog.Builder(this, dialogTheme()).setTitle(title).setMessage(text).setPositiveButton("닫기", null).show()
+    }
+
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
     private fun time(ms: Long) = SimpleDateFormat("MM/dd HH:mm", Locale.KOREA).format(Date(ms))
@@ -324,6 +398,28 @@ class MainActivity : ComponentActivity() {
             CheckInStatus.EXCHANGED, CheckInStatus.EXCHANGE_SKIPPED, CheckInStatus.EXCHANGE_UNSURE,
         )
         const val LOG_ROWS = 5
+        // 메뉴 이름은 One UI 8.5 (S23) 기준
+        val LOCK_GUIDE = """
+            예약 시간에 화면이 꺼져 있어도, 아직 잠기지 않았으면 화면을 켜고 출석해요. 잠겨 있으면 앱이 풀 수 없어서 알림만 보내요.
+
+            잠기지 않게 하는 방법 (갤럭시)
+
+            1. 잠금 해제 유지 (추천)
+            설정 → 잠금화면 및 AOD → 잠금 해제 유지에서 집 같은 신뢰할 수 있는 장소를 추가하세요. 4시간 동안 폰을 안 쓰거나 폰을 껐다 켜면 다시 잠겨요.
+
+            2. 늦게 잠기게 하기
+            설정 → 잠금화면 및 AOD → 보안 잠금 상세설정에서 "측면 버튼으로 바로 잠금"을 끄고 "자동 잠금" 시간을 늘리세요. 그 시간이 지나면 잠기니, 예약 직전까지 폰을 썼을 때만 도움이 돼요.
+
+            이렇게 하면 그동안 다른 사람도 폰을 열 수 있어요. 잠겼을 때는 알림을 눌러 시작하면 돼요.
+        """.trimIndent()
+        val ACCESS_GUIDE = """
+            "제한된 설정"이라며 막히면 한 번만 허용해 주세요.
+
+            1. 켜기를 눌러 한 번 시도하기 (막힌 뒤에야 메뉴가 생겨요)
+            2. 설정 → 애플리케이션 → 자동 출석체크
+            3. 오른쪽 위 ⋮ → 제한된 설정 허용
+            4. 다시 켜기를 눌러 자동 출석체크 켜기
+        """.trimIndent()
         const val MAX_LOG_ROWS = 30
         /** AppSettings.THEME_* 순서와 같게 */
         val THEME_LABELS = arrayOf("폰 설정", "밝게", "어둡게")

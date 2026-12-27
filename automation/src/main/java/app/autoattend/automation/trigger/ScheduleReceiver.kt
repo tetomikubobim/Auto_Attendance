@@ -14,8 +14,9 @@ import app.autoattend.core.data.AppSettings
  * 알람이 울렸을 때:
  *  - 오늘 할 게 없으면 끝
  *  - 지금 폰을 쓰는 중(화면 켜짐·잠금 풀림)이면: "쓰는 중이어도 바로 실행" 켜짐 → 바로 실행, 꺼짐(기본) → 알림
- *  - 보안 잠금이 없으면 화면을 켜고(WakeActivity) 실행 뒤 다시 끔
- *  - 보안 잠금이면 앱이 풀 수 없으므로 "대기 중" 알림 → 사용자가 알림을 누르면 실행
+ *  - 화면이 꺼졌어도 지금 잠겨 있지 않으면 화면을 켜고(WakeActivity) 실행 뒤 다시 끔.
+ *    잠금 없음·밀기, 또는 보안 잠금이지만 아직 안 잠긴 때(잠금 해제 유지 중, 자동 잠금 시간 전)
+ *  - PIN·패턴·지문을 넣어야 풀리는 상태면 앱이 풀 수 없으므로 "대기 중" 알림 → 사용자가 알림을 누르면 실행
  */
 class ScheduleReceiver : BroadcastReceiver() {
 
@@ -35,18 +36,31 @@ class ScheduleReceiver : BroadcastReceiver() {
 
         val pm = context.getSystemService(PowerManager::class.java)
         val km = context.getSystemService(KeyguardManager::class.java)
-        when {
-            pm.isInteractive && !km.isKeyguardLocked ->
-                if (AppSettings(context).runWhileInUse) service.requestRun(force = false) else notifyPending(context)
-            !km.isDeviceSecure -> context.startActivity(
+        when (decide(pm.isInteractive, km.isKeyguardLocked, km.isDeviceLocked, AppSettings(context).runWhileInUse)) {
+            FireAction.RUN -> service.requestRun(force = false)
+            FireAction.WAKE -> context.startActivity(
                 Intent(context, WakeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
-            else -> notifyPending(context)
+            FireAction.NOTIFY -> notifyPending(context)
         }
     }
 
+    internal enum class FireAction { RUN, WAKE, NOTIFY }
+
     companion object {
         const val ACTION_FIRE = "app.autoattend.action.SCHEDULE_FIRE"
+
+        /**
+         * keyguardLocked: 잠금 화면이 떠 있음(밀기 포함) / deviceLocked: PIN·패턴·지문이 있어야 풀림.
+         * "보안 잠금이 설정돼 있는지"가 아니라 "지금 잠겨 있는지"로 정함 (사용자 결정 2026-12-27)
+         */
+        internal fun decide(
+            interactive: Boolean, keyguardLocked: Boolean, deviceLocked: Boolean, runWhileInUse: Boolean,
+        ): FireAction = when {
+            interactive && !keyguardLocked -> if (runWhileInUse) FireAction.RUN else FireAction.NOTIFY
+            !deviceLocked -> FireAction.WAKE
+            else -> FireAction.NOTIFY
+        }
 
         fun notifyPending(context: Context) {
             CheckInNotifier.showPending(context)

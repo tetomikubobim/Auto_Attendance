@@ -105,9 +105,11 @@ class AttendanceService : AccessibilityService() {
         return true
     }
 
-    /** 이미 돌고 있는 실행이 끝나면 화면을 끔 (예약으로 화면을 켰는데 잠금해제 감지가 먼저 실행을 시작한 경우) */
-    fun lockAfterCurrentRun() {
-        if (orchestrator.isRunning) lockAfterRun = true
+    /** 이미 돌고 있는 실행이 끝나면 화면을 끔 (예약으로 화면을 켰는데 잠금해제 감지가 먼저 실행을 시작한 경우). 도는 게 없으면 false */
+    fun lockAfterCurrentRun(): Boolean {
+        if (!orchestrator.isRunning) return false
+        lockAfterRun = true
+        return true
     }
 
     @Volatile private var lockAfterRun = false

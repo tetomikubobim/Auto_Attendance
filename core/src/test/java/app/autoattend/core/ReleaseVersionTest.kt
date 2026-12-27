@@ -26,6 +26,26 @@ class ReleaseVersionTest {
         assertFalse(ReleaseVersion.isNewer("v0.2.0", "?"))
     }
 
+    private val prefix = "https://github.com/o/r/releases/download/"
+    private fun release(name: String, url: String, digest: String = "\"sha256:AB12\"") =
+        """{"tag_name":"v0.2.0","assets":[{"name":"notes.txt","browser_download_url":"${prefix}n"},
+            {"name":"$name","browser_download_url":"$url","digest":$digest}]}"""
+
+    @Test fun apkFromJson() {
+        val a = ReleaseVersion.apkOf(release("a.apk", prefix + "v0.2.0/a.apk"), prefix)!!
+        assertEquals("v0.2.0", a.tag)
+        assertEquals(prefix + "v0.2.0/a.apk", a.url)
+        assertEquals("ab12", a.sha256)
+        assertNull(ReleaseVersion.apkOf(release("a.apk", prefix + "a.apk", "null"), prefix)!!.sha256)
+    }
+
+    @Test fun apkMissingOrElsewhere() {
+        assertNull(ReleaseVersion.apkOf(release("a.zip", prefix + "a.zip"), prefix))
+        assertNull(ReleaseVersion.apkOf(release("a.apk", "https://example.com/a.apk"), prefix))
+        assertNull(ReleaseVersion.apkOf("""{"tag_name":"v0.2.0","assets":[]}""", prefix))
+        assertNull(ReleaseVersion.apkOf("<html>", prefix))
+    }
+
     @Test fun tagFromJson() {
         assertEquals("v0.2.0", ReleaseVersion.tagOf("""{"tag_name":"v0.2.0","name":"x"}"""))
         assertNull(ReleaseVersion.tagOf("""{"message":"Not Found"}"""))
