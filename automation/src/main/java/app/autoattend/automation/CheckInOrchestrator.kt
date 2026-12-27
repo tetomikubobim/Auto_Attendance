@@ -104,25 +104,6 @@ internal class CheckInOrchestrator(
         }
     }
 
-    /** 점검: 지금 화면에서 교환 확인만 하고 누르지 않음. 결과 문구 반환 */
-    suspend fun checkExchange(): String {
-        if (!mutex.tryLock()) return "실행 중이라 점검 못 함"
-        try {
-            val store = registry.all.firstOrNull { s ->
-                runCatching { ScenarioSource.load(context, s).exchange != null }.getOrDefault(false) &&
-                    driver.foregroundPackage() == s.packageName
-            } ?: return "교환 페이지가 맨 앞에 없음"
-            val scenario = ScenarioSource.load(context, store)
-            val runner = ScenarioRunner(driver, log = { Log.d(TAG, "[${store.id}] 점검 $it") })
-            val x = runner.runExchange(scenario, scenario.exchange!!, dryRun = true)
-            Log.d(TAG, "[${store.id}] 교환 점검: $x")
-            if (x.status != ExchangeStatus.READY) dumpScreen(EXCHANGE_DUMP, "${store.displayName} 교환 점검\n${x.message}")
-            return "${x.status}: ${x.message}"
-        } finally {
-            mutex.unlock()
-        }
-    }
-
     /**
      * 보상 교환. 기록·알림할 결과들을 돌려주고, 스탬프가 모자란 평범한 날은 비어 있음 (기록 안 함).
      * 버튼을 눌렀으면(결과를 확인 못 했어도) 이번 주엔 다시 누르지 않는다.

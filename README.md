@@ -77,7 +77,7 @@ stores/onestore/  원스토어:     id, 패키지명, assets/scenarios/onestore.
 
 ### 재빌드 없이 휴대폰에서 고치기
 
-- 앱의 **화면 구조 저장** → 5초 안에 스토어 화면으로 이동 → `Android/data/app.autoattend/files/dumps/` 에 글자·설명·ID 목록이 저장됨
+- 출석이 실패하면 막힌 화면의 글자·설명·ID 목록이 `Android/data/app.autoattend/files/dumps/` 에 자동으로 저장됨 (`fail_<storeId>.txt`, 그림은 `captures/<날짜>/`)
 - 고친 JSON을 `Android/data/app.autoattend/files/scenarios/<storeId>.json` 에 두면 내장 시나리오 대신 쓰임
 
 ## 빌드

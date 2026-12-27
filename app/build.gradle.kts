@@ -15,8 +15,8 @@ android {
 
     defaultConfig {
         applicationId = "app.autoattend"
-        versionCode = 100        // 주*10000 + 부*100 + 수
-        versionName = "0.1.0"
+        versionCode = 101        // 주*10000 + 부*100 + 수
+        versionName = "0.1.1"
         // 글자 인식(ML Kit) 네이티브 라이브러리는 휴대폰 CPU 것만 (에뮬레이터용 x86 제외 → APK 크기 절반 이하)
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }

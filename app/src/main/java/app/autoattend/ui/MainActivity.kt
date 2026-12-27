@@ -150,7 +150,7 @@ class MainActivity : ComponentActivity() {
             tick.let { UpdateChecker.available(this@MainActivity) }?.let { v -> item { UpdateCard(v) } }
             if (!serviceOn) item { ServiceOffCard() }
             items(stores, key = { it.id }) { store ->
-                tick.let { StoreCard(store, settings, history) }
+                StoreCard(store, settings, history, tick)
             }
             item {
                 Button(onClick = {
@@ -172,26 +172,6 @@ class MainActivity : ComponentActivity() {
             }
             if (recent.isEmpty()) item { Text("없음", color = Color.Gray) }
             items(recent) { r -> LogRow(r, stores) }
-            item {
-                TextButton(
-                    onClick = {
-                        val s = AttendanceService.instance ?: return@TextButton toast("접근성 서비스를 먼저 켜 주세요")
-                        s.scheduleDump(5_000)
-                        toast("5초 안에 저장할 화면으로 이동하세요")
-                    },
-                    enabled = serviceOn,
-                ) { Text("화면 구조 저장", color = Color.Gray) }
-            }
-            item {
-                TextButton(
-                    onClick = {
-                        val s = AttendanceService.instance ?: return@TextButton toast("접근성 서비스를 먼저 켜 주세요")
-                        s.scheduleExchangeCheck(5_000)
-                        toast("5초 안에 갤럭시 출석 페이지로 이동하세요 (누르지 않음)")
-                    },
-                    enabled = serviceOn,
-                ) { Text("교환 점검 (안 누름)", color = Color.Gray) }
-            }
         }
     }
 
@@ -266,11 +246,12 @@ class MainActivity : ComponentActivity() {
             Switch(checked, onCheckedChange = onChange)
         }
 
+    /** tick 이 바뀔 때마다 상태를 다시 읽음. 값으로 넘기지 않으면 Compose 가 "바뀐 게 없다"고 카드를 건너뛰어 옛 상태가 남음 */
     @Composable
-    private fun StoreCard(store: StorePlugin, settings: AppSettings, history: CheckInHistory) =
+    private fun StoreCard(store: StorePlugin, settings: AppSettings, history: CheckInHistory, tick: Int) =
         Card(Modifier.fillMaxWidth()) {
             var enabled by remember { mutableStateOf(settings.isStoreEnabled(store.id)) }
-            val done = history.isDoneToday(store.id)
+            val done = remember(tick) { history.isDoneToday(store.id) }
             var startDay by remember { mutableIntStateOf(settings.startDay(store.id)) }
             var showStart by remember { mutableStateOf(false) }
             if (showStart) StartDayDialog(startDay, onDismiss = { showStart = false }) {
@@ -278,8 +259,8 @@ class MainActivity : ComponentActivity() {
                 settings.setStartDay(store.id, it)
                 startDay = settings.startDay(store.id)
             }
-            val nextStart = startDay.let { settings.nextStartDate(store.id) }   // 매 갱신마다 (자정 넘김 반영)
-            val failDays = history.failStreak(store.id)
+            val nextStart = remember(tick, startDay) { settings.nextStartDate(store.id) }   // 매 갱신마다 (자정 넘김 반영)
+            val failDays = remember(tick) { history.failStreak(store.id) }
             val c = LocalStatus.current
             Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

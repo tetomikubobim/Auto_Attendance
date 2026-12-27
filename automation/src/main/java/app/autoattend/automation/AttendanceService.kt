@@ -10,7 +10,6 @@ import android.content.IntentFilter
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
-import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
@@ -33,7 +32,7 @@ import kotlinx.coroutines.withContext
 /**
  * 시스템이 켜 두는 접근성 서비스. 하는 일:
  *  - 잠금 해제(USER_PRESENT) 때 오늘 안 한 출석체크 자동 실행
- *  - 화면(앱)에서 요청한 즉시 실행 / 화면 구조 저장
+ *  - 화면(앱)에서 요청한 즉시 실행
  * 화면이 꺼져 있거나 잠겨 있으면 다른 앱을 누를 수 없으므로 실행하지 않는다.
  */
 class AttendanceService : AccessibilityService() {
@@ -157,27 +156,6 @@ class AttendanceService : AccessibilityService() {
 
     /** 오늘 할 출석체크가 남아 있는지 (예약 알람이 확인용으로 씀) */
     fun hasPending(): Boolean = orchestrator.pending(force = false).isNotEmpty()
-
-    /** delayMs 뒤 맨 앞 화면(갤럭시 출석 페이지)에서 교환 점검. 누르지 않음. 결과는 알림으로 */
-    fun scheduleExchangeCheck(delayMs: Long) {
-        scope.launch {
-            delay(delayMs)
-            val msg = orchestrator.checkExchange()
-            Log.d("AutoAttend", "교환 점검: $msg")
-            CheckInNotifier.showExchange(this@AttendanceService, "교환 점검 (안 누름)", msg)
-        }
-    }
-
-    /** delayMs 뒤 맨 앞 앱 화면 구조를 파일로 저장 (그 사이에 스토어 앱 화면으로 이동) */
-    fun scheduleDump(delayMs: Long) {
-        scope.launch {
-            delay(delayMs)
-            val roots = appRoots()
-            if (roots.isEmpty()) { toast("화면을 읽지 못했습니다"); return@launch }
-            val file = runCatching { NodeDumper.dump(this@AttendanceService, roots) }.getOrNull()
-            toast(if (file != null) "화면 구조 저장: ${file.name}" else "저장 실패")
-        }
-    }
 
     /** 앱 창들 (팝업 포함). 없으면 활성 창 */
     private fun appRoots() = windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
