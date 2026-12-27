@@ -21,4 +21,6 @@ data class RunResult(
     val timestamp: Long = System.currentTimeMillis(),
     /** 이 날까지 쉬라는 뜻 (예: 출석판 다 채움 → 다음 달 1일). 기록에는 안 남고 실행 직후 설정에 반영 */
     val resumeOn: java.time.LocalDate? = null,
+    /** 단계별 진행 (✓ 됨 / – 없어도 되는 단계라 넘어감 / ✕ 막힘 + 이유). 기록 화면에 보여 줌 */
+    val steps: String = "",
 )

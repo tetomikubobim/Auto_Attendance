@@ -34,6 +34,7 @@ class CheckInHistory(context: Context) {
                 .put("status", result.status.name)
                 .put("msg", result.message)
                 .put("at", result.timestamp)
+                .put("steps", result.steps)
         )
         prefs.edit().apply {
             putString(KEY_LOG, trimmed.toString())
@@ -64,6 +65,7 @@ class CheckInHistory(context: Context) {
                     status = CheckInStatus.valueOf(o.getString("status")),
                     message = o.optString("msg"),
                     timestamp = o.getLong("at"),
+                    steps = o.optString("steps"),
                 )
             }.getOrNull()
         }
@@ -84,6 +86,14 @@ class CheckInHistory(context: Context) {
 
         /** 실패 메시지 "단계 3/7 누르기 [...]: 못 찾음" → 어느 단계인지 ("단계 3/7 누르기 [...]") */
         fun failedStep(message: String): String = message.substringBefore(": ")
+
+        /** 길면 가운데를 뺌. 기록은 맨 앞(언제·어디)과 맨 뒤(막힌 단계·버전)가 중요하므로 */
+        fun shorten(text: String, max: Int): String {
+            if (text.length <= max) return text
+            val cut = "\n… (가운데 생략) …\n"
+            val head = (max - cut.length) / 4
+            return text.take(head) + cut + text.takeLast(max - cut.length - head)
+        }
 
         fun nextFailStreak(lastDay: String?, lastStep: String?, n: Int, day: String, step: String): Int = when {
             lastStep != step -> 1          // 다른 단계에서 실패 → 새로 셈

@@ -4,6 +4,7 @@ import app.autoattend.core.model.CheckInStatus
 import app.autoattend.core.model.OutcomeRule
 import app.autoattend.core.model.Scenario
 import app.autoattend.core.model.Selector
+import app.autoattend.core.model.SetupHint
 import app.autoattend.core.model.Step
 import app.autoattend.core.scenario.ScenarioRunner
 import kotlinx.coroutines.delay
@@ -81,6 +82,47 @@ class ScenarioRunnerTest {
         val r = runner(d).run(scenario(Step.Click(listOf(Selector(text = "출석체크")), 1_000), outcome))
         assertEquals(CheckInStatus.FAILED, r.status)
         assertTrue(r.message, r.message.contains("단계 1/2"))
+    }
+
+    /** 기록에 어디까지 됐고 어디서 왜 막혔는지 남음 */
+    @Test fun stepsShowWhereItFailed() = runTest {
+        val d = FakeDriver(listOf(FakeNode(text = "다른 화면")))
+        val r = runner(d).run(
+            scenario(
+                Step.Launch("com.t"),
+                Step.Click(listOf(Selector(text = "광고")), 500, optional = true),
+                Step.Click(listOf(Selector(text = "출석체크")), 1_000), outcome,
+            )
+        )
+        val lines = r.steps.lines()
+        assertEquals(r.steps, 3, lines.size)
+        assertEquals("✓ 1/4 앱 실행 com.t", lines[0])
+        assertTrue(lines[1], lines[1].startsWith("– 2/4") && lines[1].endsWith("못 찾음 (넘어감)"))
+        assertTrue(lines[2], lines[2].startsWith("✕ 3/4") && lines[2].contains("출석체크") && lines[2].endsWith(": 못 찾음"))
+    }
+
+    /** 새로 깐 스토어: 로그인·권한 화면에서 막히면 뭘 해야 하는지 알려 줌 */
+    @Test fun setupScreenIsExplained() = runTest {
+        val d = FakeDriver(listOf(FakeNode(text = "로그인할 아이디를\n선택해 주세요", packageName = "com.helper"))).apply { foreground = "com.helper" }
+        val s = Scenario("t", 1, "com.t", listOf(Step.Launch("com.t"), Step.Click(listOf(Selector(text = "출석체크")), 1_000)),
+            helperPackages = listOf("com.helper"), setup = listOf(SetupHint(Selector(label = "로그인할아이디를"), "로그인하세요")))
+        val r = runner(d).run(s)
+        assertEquals(CheckInStatus.FAILED, r.status)
+        assertTrue(r.message, r.message.endsWith("못 찾음 → 로그인하세요"))
+        assertTrue(r.steps, r.steps.endsWith("못 찾음 → 로그인하세요"))
+    }
+
+    @Test fun permissionScreenAtLaunchIsExplained() = runTest {
+        val d = FakeDriver().apply { foreground = "com.android.permissioncontroller" }
+        val r = runner(d).run(scenario(Step.Launch("com.t"), outcome))
+        assertEquals(CheckInStatus.FAILED, r.status)
+        assertTrue(r.message, r.message.contains("앱이 화면에 안 뜸 (com.android.permissioncontroller) → 권한·설정"))
+    }
+
+    @Test fun stepsShowLaunchFailure() = runTest {
+        val d = FakeDriver().apply { launchOk = false }
+        val r = runner(d).run(scenario(Step.Launch("com.t"), outcome))
+        assertEquals("✕ 1/2 앱 실행 com.t: 앱 실행 실패", r.steps)
     }
 
     @Test fun optionalStepFailureContinues() = runTest {
@@ -245,6 +287,49 @@ class ScenarioRunnerTest {
         val r = runner(d).run(s)
         assertEquals(CheckInStatus.SUCCESS, r.status)
         assertEquals(listOf("launch:com.t", "click:오늘 그만 보기", "click:출석체크"), d.actions)
+    }
+
+    /** 로그인 직후: 동의 창 두 개가 이어서 홈을 덮음. 밑의 버튼은 읽히지만 눌러도 안 먹음 */
+    @Test fun blockersAreClosedBeforePressing() = runTest {
+        val home = FakeNode(text = "출석체크")
+        val d = FakeDriver(listOf(FakeNode(text = "다음에 하기"), home))
+        d.onClick = { n ->
+            when (n.text) {
+                "다음에 하기" -> d.screen = listOf(FakeNode(text = "다음에"), home)
+                "다음에" -> d.screen = listOf(home)
+                "출석체크" -> if (d.screen.size == 1) d.screen = listOf(FakeNode(text = "출석 완료"))
+            }
+        }
+        val s = Scenario("t", 1, "com.t", listOf(attend, outcome), closeFirst = listOf(Selector(text = "다음에 하기"), Selector(text = "다음에")))
+        assertEquals(CheckInStatus.SUCCESS, runner(d).run(s).status)
+        assertEquals(listOf("click:다음에 하기", "click:다음에", "click:출석체크"), d.actions)
+    }
+
+    /** 누르는 순간 창이 떠서 안 먹으면 닫고 다시 누름 */
+    @Test fun pressSwallowedByBlockerIsRepeated() = runTest {
+        val home = FakeNode(text = "출석체크")
+        val d = FakeDriver(listOf(home))
+        var first = true
+        d.onClick = { n ->
+            when {
+                n.text == "다음에" -> d.screen = listOf(home)
+                first -> { first = false; d.screen = listOf(FakeNode(text = "다음에"), home) }
+                else -> d.screen = listOf(FakeNode(text = "출석 완료"))
+            }
+        }
+        val s = Scenario("t", 1, "com.t", listOf(attend, outcome), closeFirst = listOf(Selector(text = "다음에")))
+        assertEquals(CheckInStatus.SUCCESS, runner(d).run(s).status)
+        assertEquals(listOf("click:출석체크", "click:다음에", "click:출석체크"), d.actions)
+    }
+
+    /** 눌려서 넘어간 뒤에 창이 떴으면 닫기만 하고 다시 누르지 않음 */
+    @Test fun pressThatWorkedIsNotRepeated() = runTest {
+        val done = FakeNode(text = "출석 완료")
+        val d = FakeDriver(listOf(FakeNode(text = "출석체크")))
+        d.onClick = { n -> d.screen = if (n.text == "다음에") listOf(done) else listOf(FakeNode(text = "다음에"), done) }
+        val s = Scenario("t", 1, "com.t", listOf(attend, outcome), closeFirst = listOf(Selector(text = "다음에")))
+        assertEquals(CheckInStatus.SUCCESS, runner(d).run(s).status)
+        assertEquals(listOf("click:출석체크", "click:다음에"), d.actions)
     }
 
     @Test fun targetVisibleMeansNoDismiss() = runTest {

@@ -3,7 +3,10 @@ package app.autoattend.ui
 import android.Manifest
 import android.app.AlertDialog
 import android.app.KeyguardManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -17,9 +20,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -48,7 +54,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -435,14 +440,60 @@ class MainActivity : ComponentActivity() {
             CheckInStatus.INTERRUPTED, CheckInStatus.EXCHANGE_SKIPPED, CheckInStatus.EXCHANGE_UNSURE -> c.orange
             else -> c.green
         }
-        Column {
-            Text("${time(r.timestamp)}  $name  ${r.status.label}", color = color, style = MaterialTheme.typography.bodyMedium)
-            // 실패·중단일 때만 이유 한 줄
-            if (r.message.isNotBlank() && r.status in DETAIL_STATUSES) {
-                Text(r.message, style = MaterialTheme.typography.bodySmall, color = Color.Gray,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val pkg = stores.firstOrNull { it.id == r.storeId }?.packageName
+        Column(Modifier.fillMaxWidth().clickable { showLog(r, name, pkg) }) {
+            // 실패·중단이면 어느 단계에서 왜 막혔는지 전부. 성공한 기록의 단계는 눌러서 보거나 복사·전송하면 나옴
+            val detail = if (r.status in DETAIL_STATUSES) r.steps.ifBlank { r.message } else ""
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${time(r.timestamp)}  $name  ${r.status.label}", color = color, style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f))
+                val small = Modifier.defaultMinSize(minWidth = 1.dp)   // 기본 폭이면 제목이 두 줄이 됨
+                val pad = PaddingValues(horizontal = 10.dp)
+                TextButton(onClick = { copyLog(logText(r, name, pkg)) }, modifier = small, contentPadding = pad) { Text("복사") }
+                TextButton(onClick = { sendLog("$name ${r.status.label}", logText(r, name, pkg)) }, modifier = small, contentPadding = pad) { Text("전송") }
+            }
+            if (detail.isNotBlank()) {
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
             }
         }
+    }
+
+    /** 기록 전체 + 원인 찾는 데 필요한 버전들. 복사해서 문의에 붙일 수 있게 (개인정보는 안 넣음) */
+    private fun logText(r: RunResult, name: String, pkg: String?): String {
+        val storeVersion = pkg?.let { runCatching { packageManager.getPackageInfo(it, 0).versionName }.getOrNull() } ?: "없음"
+        return listOf(
+            "${time(r.timestamp)}  $name  ${r.status.label}",
+            r.message.takeIf { it.isNotBlank() && r.status != CheckInStatus.FAILED && r.status != CheckInStatus.INTERRUPTED || r.steps.isBlank() }.orEmpty(),
+            r.steps,
+            "",
+            "앱 ${UpdateChecker.installed(this)} · $name $storeVersion",
+            "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}",
+        ).filterIndexed { i, line -> i !in 1..2 || line.isNotBlank() }.joinToString("\n")
+    }
+
+    private fun copyLog(text: String) {
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("기록", text))
+        if (Build.VERSION.SDK_INT < 33) toast("복사했어요")   // 13+ 는 시스템이 알려 줌
+    }
+
+    private fun showLog(r: RunResult, name: String, pkg: String?) {
+        val text = logText(r, name, pkg)
+        val dialog = AlertDialog.Builder(this, dialogTheme()).setTitle("기록").setMessage(text)
+            .setPositiveButton("복사") { _, _ -> copyLog(text) }
+            .setNeutralButton("전송") { _, _ -> sendLog("$name ${r.status.label}", text) }
+            .setNegativeButton("닫기", null).show()
+        dialog.findViewById<TextView>(android.R.id.message)?.setTextIsSelectable(true)
+    }
+
+    /** 내용이 채워진 이슈 작성 화면을 엶. 저절로 보내지 않고, 사용자가 보고 직접 등록 */
+    private fun sendLog(title: String, text: String) {
+        val page = Uri.parse("https://github.com/tetomikubobim/Auto_Attendance/issues/new").buildUpon()
+            .appendQueryParameter("title", title)
+            .appendQueryParameter("body", "```\n${CheckInHistory.shorten(text, MAX_ISSUE_TEXT)}\n```\n\n")
+            .build()
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, page)) }
+            .onSuccess { Toast.makeText(this, "GitHub 로그인이 필요하고, 올리면 누구나 볼 수 있어요", Toast.LENGTH_LONG).show() }
+            .onFailure { toast("브라우저를 열지 못했어요. 복사해서 보내 주세요") }
     }
 
     private fun run(force: Boolean, onlyStoreId: String? = null) {
@@ -459,12 +510,14 @@ class MainActivity : ComponentActivity() {
     private fun time(ms: Long) = SimpleDateFormat("MM/dd HH:mm", Locale.KOREA).format(Date(ms))
 
     private companion object {
-        /** 기록에 이유(메시지) 한 줄을 같이 보여 줄 상태 */
+        /** 기록에 단계·이유를 같이 보여 줄 상태 */
         val DETAIL_STATUSES = setOf(
-            CheckInStatus.FAILED, CheckInStatus.INTERRUPTED,
+            CheckInStatus.FAILED, CheckInStatus.INTERRUPTED, CheckInStatus.SKIPPED,
             CheckInStatus.EXCHANGED, CheckInStatus.EXCHANGE_SKIPPED, CheckInStatus.EXCHANGE_UNSURE,
         )
         const val LOG_ROWS = 5
+        /** 한글은 주소에서 9배로 길어짐. GitHub 이 받는 주소 길이(약 8천 자)를 안 넘게 */
+        const val MAX_ISSUE_TEXT = 700
         // 메뉴 이름은 One UI 8.5 (S23) 기준
         const val LOCK_INTRO = "예약 시간에 화면이 꺼져 있어도, 아직 잠기지 않았으면 화면을 켜고 출석해요. 잠겨 있으면 앱이 풀 수 없어서 알림만 보내요."
         // 측면 버튼은 신뢰할 수 있는 장소에서도 똑같이 바로 잠금 → 장소와 상관없이 둘 다 추천. 자동 잠금 시간만 장소 밖 이야기

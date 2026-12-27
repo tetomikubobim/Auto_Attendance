@@ -9,6 +9,8 @@ interface UiDriver {
     /** 지금 화면의 최상위 노드들 (창마다 하나) */
     fun roots(): List<UiNode>
     suspend fun launch(packageName: String): Boolean
+    /** 마지막 launch 가 false 였던 이유 (기록용) */
+    val launchError: String? get() = null
     suspend fun openUri(uri: String, packageName: String?): Boolean
     suspend fun click(node: UiNode): Boolean
     suspend fun scrollForward(): Boolean

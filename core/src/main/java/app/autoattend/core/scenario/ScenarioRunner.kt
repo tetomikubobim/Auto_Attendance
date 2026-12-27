@@ -8,6 +8,7 @@ import app.autoattend.core.model.ExchangeStatus
 import app.autoattend.core.model.RunResult
 import app.autoattend.core.model.Scenario
 import app.autoattend.core.model.Selector
+import app.autoattend.core.model.SetupHint
 import app.autoattend.core.model.Step
 import app.autoattend.core.ui.Box
 import app.autoattend.core.ui.NodeMatcher
@@ -48,6 +49,17 @@ class ScenarioRunner(
 
     private var dismiss: List<Selector> = emptyList()
     private var dismissed = 0
+    private var closeFirst: List<Selector> = emptyList()
+    private var closedFirst = 0
+    private var setup: List<SetupHint> = emptyList()
+
+    /** 막힌 화면이 첫 실행 안내·로그인이면 뭘 해야 하는지. 아니면 빈 글자 */
+    private fun setupHint(): String =
+        setup.firstOrNull { NodeMatcher.findFirst(roots(), listOf(it.selector)) != null }?.let { " → ${it.message}" }.orEmpty()
+
+    /** 맨 앞에 다른 앱이 있을 때 붙일 말. 권한·설정 화면이면 사용자가 직접 끝내야 함 */
+    private fun away(pkg: String?): String =
+        "($pkg)" + if (pkg != null && SYSTEM_SETUP.any { pkg.endsWith(it) }) " → 권한·설정 화면이 떠 있어요. 스토어를 직접 열어 끝낸 뒤 다시 실행하세요" else ""
 
     /** 결과 판정 바로 앞 단계를 하기 전의 숫자 (Outcome.counter). 못 읽었으면 null */
     private var counterBefore: Int? = null
@@ -58,6 +70,7 @@ class ScenarioRunner(
     private fun prepare(scenario: Scenario) {
         allowed = buildSet {
             add(scenario.targetPackage)
+            addAll(scenario.helperPackages)
             for (s in scenario.steps) when (s) {
                 is Step.Launch -> add(s.packageName)
                 is Step.OpenUri -> s.packageName?.let(::add)
@@ -66,15 +79,27 @@ class ScenarioRunner(
         }
         guardPackage = false
         dismiss = scenario.dismiss
+        setup = scenario.setup
         dismissed = 0
+        closeFirst = scenario.closeFirst
+        closedFirst = 0
         counterBefore = null
         exchangePressed = false
     }
 
+    /** 이번 실행의 단계별 진행 (RunResult.steps) */
+    private val trace = mutableListOf<String>()
+
     suspend fun run(scenario: Scenario): RunResult {
+        trace.clear()
+        return runSteps(scenario).copy(steps = trace.joinToString("\n"))
+    }
+
+    private suspend fun runSteps(scenario: Scenario): RunResult {
         prepare(scenario)
         for ((i, step) in scenario.steps.withIndex()) {
             val label = "단계 ${i + 1}/${scenario.steps.size} ${describe(step)}"
+            val short = label.removePrefix("단계 ")
             val next = scenario.steps.getOrNull(i + 1)
             log(label)
             val r = try {
@@ -91,6 +116,7 @@ class ScenarioRunner(
                 }
             } catch (e: Interrupted) {
                 log("  중단: ${e.reason}")
+                trace += "✕ $short: 중단됨, ${e.reason}"
                 return RunResult(scenario.storeId, CheckInStatus.INTERRUPTED, "$label: ${e.reason}")
             } catch (e: CancellationException) {
                 throw e
@@ -101,11 +127,23 @@ class ScenarioRunner(
             }
             when (r) {
                 // 다음 화면이 자리 잡을 시간. 결과 문구는 1~2초만 떴다 사라지므로 판정 앞에선 안 쉼
-                StepResult.Ok -> if (next !is Step.Outcome) delay(STEP_GAP_MS)
-                is StepResult.Done -> return RunResult(scenario.storeId, r.status, r.detail, resumeOn = r.resumeOn)
+                StepResult.Ok -> {
+                    trace += "✓ $short"
+                    if (next !is Step.Outcome) delay(STEP_GAP_MS)
+                }
+                is StepResult.Done -> {
+                    trace += "✓ $short: ${r.status.label}"
+                    return RunResult(scenario.storeId, r.status, r.detail, resumeOn = r.resumeOn)
+                }
                 is StepResult.Fail ->
-                    if (step.optional) log("  (선택 단계 실패, 계속) ${r.reason}")
-                    else return RunResult(scenario.storeId, CheckInStatus.FAILED, "$label: ${r.reason}")
+                    if (step.optional) {
+                        log("  (선택 단계 실패, 계속) ${r.reason}")
+                        trace += "– $short: ${r.reason} (넘어감)"
+                    } else {
+                        val reason = r.reason + setupHint()
+                        trace += "✕ $short: $reason"
+                        return RunResult(scenario.storeId, CheckInStatus.FAILED, "$label: $reason")
+                    }
             }
         }
         return RunResult(scenario.storeId, CheckInStatus.UNVERIFIED, "결과 판정(outcome) 단계 없음")
@@ -123,7 +161,7 @@ class ScenarioRunner(
             if (!guardPackage) return
             val fg = driver.foregroundPackage()
             if (fg == null || fg in allowed) return
-            if (clock() - start >= AWAY_GRACE_MS) throw Interrupted("다른 앱으로 이동함 ($fg)")
+            if (clock() - start >= AWAY_GRACE_MS) throw Interrupted("다른 앱으로 이동함 ${away(fg)}")
             delay(pollMs)
         }
     }
@@ -180,12 +218,47 @@ class ScenarioRunner(
     private suspend fun dismissPopup(): Boolean {
         if (dismiss.isEmpty() || dismissed >= MAX_DISMISS) return false
         val node = NodeMatcher.findFirst(roots(), dismiss) ?: return false
-        guard()
         dismissed++
-        log("  팝업 닫기: ${node.text ?: node.desc}")
-        driver.click(node)
+        closePopup(node)
         delay(pollMs)
         return true
+    }
+
+    /** 화면을 덮은 창이 있으면 닫음. 닫으면 다음 창이 이어서 뜨기도 해서 잠깐 기다림 */
+    private suspend fun closeBlocker(): Boolean {
+        if (closeFirst.isEmpty() || closedFirst >= MAX_CLOSE_FIRST) return false
+        val node = NodeMatcher.findFirst(roots(), closeFirst) ?: return false
+        closedFirst++
+        closePopup(node)
+        delay(BLOCKER_GAP_MS)
+        return true
+    }
+
+    private suspend fun closePopup(node: UiNode) {
+        guard()
+        log("  팝업 닫기: ${node.text ?: node.desc}")
+        trace += "· 팝업 닫기: ${node.text ?: node.desc}"
+        driver.click(node)
+    }
+
+    /** 누른 순간 창이 떠서 안 먹었으면 닫고 다시 누름 */
+    private suspend fun click(step: Step.Click): StepResult {
+        var pressed = false
+        while (true) {
+            val found = waitFind(step.anyOf, if (pressed) REPRESS_WAIT_MS else step.timeoutMs)
+                ?: return if (pressed) StepResult.Ok else StepResult.Fail("못 찾음")   // 이미 눌려서 넘어간 것
+            // 보이자마자 누르면 페이지가 덜 떠서 안 먹거나 엉뚱한 데가 눌림 → 잠깐 두고 다시 찾아 누름
+            delay(CLICK_SETTLE_MS)
+            guard()
+            if (closeBlocker()) continue
+            val node = NodeMatcher.findFirst(roots(), step.anyOf) ?: found
+            if (!driver.click(node)) return StepResult.Fail("누르기 실패")
+            pressed = true
+            if (closeFirst.isEmpty()) return StepResult.Ok
+            delay(BLOCKER_CHECK_MS)
+            guard()
+            if (!closeBlocker()) return StepResult.Ok
+        }
     }
 
     /** 대상 앱 창만 (분할 화면 등으로 다른 앱 창이 같이 있어도 그쪽 글자는 안 봄) */
@@ -197,24 +270,15 @@ class ScenarioRunner(
 
     private suspend fun execute(step: Step): StepResult = when (step) {
         is Step.Launch -> when {
-            !driver.launch(step.packageName) -> StepResult.Fail("앱 실행 실패 (${step.packageName})")
-            !awaitForeground() -> StepResult.Fail("앱이 화면에 안 뜸 (${driver.foregroundPackage()})")
+            !driver.launch(step.packageName) -> StepResult.Fail("앱 실행 실패" + (driver.launchError?.let { ", $it" } ?: ""))
+            !awaitForeground() -> StepResult.Fail("앱이 화면에 안 뜸 ${away(driver.foregroundPackage())}")
             else -> StepResult.Ok
         }
         is Step.OpenUri ->
             if (driver.openUri(step.uri, step.packageName)) StepResult.Ok else StepResult.Fail("링크 열기 실패")
         is Step.WaitFor ->
             if (waitFind(step.anyOf, step.timeoutMs) != null) StepResult.Ok else StepResult.Fail("못 찾음")
-        is Step.Click -> {
-            val found = waitFind(step.anyOf, step.timeoutMs)
-            if (found == null) StepResult.Fail("못 찾음") else {
-                // 보이자마자 누르면 페이지가 덜 떠서 안 먹거나 엉뚱한 데가 눌림 → 잠깐 두고 다시 찾아 누름
-                delay(CLICK_SETTLE_MS)
-                guard()
-                val node = NodeMatcher.findFirst(roots(), step.anyOf) ?: found
-                if (driver.click(node)) StepResult.Ok else StepResult.Fail("누르기 실패")
-            }
-        }
+        is Step.Click -> click(step)
         is Step.ScrollTo -> scrollTo(step)
         is Step.Delay -> { delay(step.ms); StepResult.Ok }
         is Step.Back -> { guard(); driver.back(); delay(pollMs); StepResult.Ok }
@@ -326,6 +390,7 @@ class ScenarioRunner(
         var c: Counter? = null
         while (c == null) {
             guard()
+            if (closeBlocker()) continue
             c = readCounter(step.counter)
             if (c == null && dismissPopup()) continue
             if (c == null) {
@@ -412,6 +477,7 @@ class ScenarioRunner(
         val deadline = clock() + timeoutMs
         while (true) {
             guard()
+            if (closeBlocker()) continue
             NodeMatcher.findFirst(roots(), anyOf)?.let { return it }
             if (dismissPopup()) continue
             if (clock() >= deadline) return null
@@ -629,12 +695,20 @@ class ScenarioRunner(
         /** 단계가 끝나고 다음 단계 전까지 쉼 */
         const val STEP_GAP_MS = 400L
         const val AWAY_GRACE_MS = 2_000L
+        val SYSTEM_SETUP = listOf(".settings", ".permissioncontroller", ".packageinstaller")
         /** 멈춘 동안은 알림창을 내려 보는 정도는 봐 줌 */
         const val PAUSED_AWAY_MS = 10_000L
         /** 앱을 띄우고 맨 앞에 올 때까지 기다리는 최대 시간 */
         const val LAUNCH_WAIT_MS = 10_000L
         /** 실행 한 번에 팝업 닫기 최대 횟수 (닫기 문구가 본문에 있어도 무한히 누르지 않게) */
         const val MAX_DISMISS = 3
+        const val MAX_CLOSE_FIRST = 5
+        /** 덮은 창을 닫고 다음 창이 이어서 뜨는지 기다림 */
+        const val BLOCKER_GAP_MS = 1_500L
+        /** 누른 뒤 덮는 창이 떴는지 보기 전까지 */
+        const val BLOCKER_CHECK_MS = 1_000L
+        /** 창을 닫은 뒤 아까 누른 버튼이 아직 있는지 보는 시간 */
+        const val REPRESS_WAIT_MS = 2_000L
 
         // 보상 교환
         const val COUNTER_WAIT_MS = 5_000L

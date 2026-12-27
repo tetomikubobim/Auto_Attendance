@@ -34,8 +34,17 @@ internal class AccessibilityUiDriver(private val service: AccessibilityService) 
         return roots.map(::A11yNode)
     }
 
+    override var launchError: String? = null
+        private set
+
     override suspend fun launch(packageName: String): Boolean {
-        val intent = service.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+        launchError = null
+        val intent = service.packageManager.getLaunchIntentForPackage(packageName)
+        if (intent == null) {
+            val off = runCatching { !service.packageManager.getApplicationInfo(packageName, 0).enabled }.getOrDefault(false)
+            launchError = if (off) "앱이 \"사용 안 함\" 상태" else "열 수 있는 화면이 없음"
+            return false
+        }
         // 이전에 보던 화면이 아니라 항상 첫 화면부터 (시나리오가 첫 화면을 전제로 함)
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         return start(intent)
@@ -51,6 +60,7 @@ internal class AccessibilityUiDriver(private val service: AccessibilityService) 
         try {
             service.startActivity(intent)
         } catch (e: Exception) {   // ActivityNotFound 등. 취소(CancellationException)는 삼키지 않게 delay 는 밖에서
+            launchError = "${e.javaClass.simpleName}: ${e.message.orEmpty().take(150)}"
             return false
         }
         delay(2_500)   // 앱이 처음부터 뜰 시간

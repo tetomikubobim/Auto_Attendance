@@ -7,6 +7,7 @@ import app.autoattend.core.model.RewardRule
 import app.autoattend.core.model.OutcomeRule
 import app.autoattend.core.model.Scenario
 import app.autoattend.core.model.Selector
+import app.autoattend.core.model.SetupHint
 import app.autoattend.core.model.Step
 import org.json.JSONArray
 import org.json.JSONObject
@@ -42,13 +43,8 @@ object ScenarioParser {
                         throw ScenarioFormatException("steps[$i]: ${e.message}")
                     }
                 },
-                dismiss = root.optJSONArray("dismiss")?.let { arr ->
-                    try {
-                        (0 until arr.length()).map { selector(arr.getJSONObject(it)) }
-                    } catch (e: Exception) {
-                        throw ScenarioFormatException("dismiss: ${e.message}")
-                    }
-                } ?: emptyList(),
+                dismiss = popups(root, "dismiss"),
+                closeFirst = popups(root, "closeFirst"),
                 exchange = root.optJSONObject("exchange")?.let { o ->
                     try {
                         exchange(o)
@@ -56,11 +52,28 @@ object ScenarioParser {
                         throw ScenarioFormatException("exchange: ${e.message}")
                     }
                 },
+                helperPackages = root.optJSONArray("helperPackages")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
+                setup = root.optJSONArray("setup")?.let { a ->
+                    try {
+                        (0 until a.length()).map { a.getJSONObject(it).let { o -> SetupHint(selector(o), o.getString("message")) } }
+                    } catch (e: Exception) {
+                        throw ScenarioFormatException("setup: ${e.message}")
+                    }
+                } ?: emptyList(),
             )
         } catch (e: ScenarioFormatException) {
             throw e
         } catch (e: Exception) {
             throw ScenarioFormatException("시나리오 JSON 오류: ${e.message}")
+        }
+    }
+
+    private fun popups(root: JSONObject, key: String): List<Selector> {
+        val arr = root.optJSONArray(key) ?: return emptyList()
+        try {
+            return (0 until arr.length()).map { selector(arr.getJSONObject(it)) }
+        } catch (e: Exception) {
+            throw ScenarioFormatException("$key: ${e.message}")
         }
     }
 

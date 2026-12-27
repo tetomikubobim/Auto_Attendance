@@ -147,14 +147,18 @@ class AttendanceService : AccessibilityService() {
     @Volatile private var lockAfterRun = false
 
     private suspend fun runCheckIn(force: Boolean, onlyStoreId: String? = null) {
-        // 실행하는 동안만 재생/멈춤/리트라이 버튼을 띄움
+        // 실행하는 동안만 재생/멈춤/리트라이 버튼을 띄움. 이미 다른 실행이 돌고 있어 시작을 못 했으면 그쪽 버튼을 건드리지 않음
+        var started = false
         val results = try {
             orchestrator.run(force, onlyStoreId, onProgress = { toast(it) }, onStart = {
+                started = true
                 overlay.show(); driver.overlay = overlay
             })
         } finally {
-            driver.overlay = null
-            overlay.hide()
+            if (started) {
+                driver.overlay = null
+                overlay.hide()
+            }
         } ?: return
         val interrupted = results.any { it.status == CheckInStatus.INTERRUPTED }
         val failed = results.filter { it.status == CheckInStatus.FAILED }
@@ -186,6 +190,9 @@ class AttendanceService : AccessibilityService() {
             if (failed.isEmpty()) CheckInNotifier.cancelFailed(this)
         }
         if (results.isEmpty()) return
+        results.singleOrNull()?.takeIf { it.status == CheckInStatus.SKIPPED }?.let {
+            return toast("${orchestrator.displayName(it.storeId)}: ${it.message}")
+        }
         val ok = results.count { it.status.countsAsDone }
         val fail = results.count { it.status == CheckInStatus.FAILED }
         toast("출석체크 끝: 성공 $ok" + if (fail > 0) ", 실패 $fail (앱에서 기록 확인)" else "")

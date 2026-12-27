@@ -151,6 +151,7 @@ internal class CheckInOrchestrator(
         }
         val runner = ScenarioRunner(driver, log = { Log.d(TAG, "[${store.id}] $it") }, control = control)
         var result = RunResult(store.id, CheckInStatus.FAILED)
+        val tries = mutableListOf<String>()   // 시도마다 단계별 진행
         for (attempt in 1..MAX_ATTEMPTS) {
             result = try {
                 runner.run(scenario)
@@ -161,6 +162,7 @@ internal class CheckInOrchestrator(
             } catch (e: Exception) {
                 RunResult(store.id, CheckInStatus.FAILED, "예외: ${e.message}")
             }
+            tries += result.steps.ifBlank { "✕ ${result.message}" }
             if (result.status != CheckInStatus.FAILED) break   // INTERRUPTED 도 재시도 안 함
             Log.w(TAG, "[${store.id}] 시도 $attempt 실패: ${result.message}")
             // 시도마다 막힌 화면 그림+구조 (dumps/captures/<날짜>/, 덮어쓰지 않음). 1차만 실패하고 2차에 되면 원인이 안 남아서
@@ -173,7 +175,8 @@ internal class CheckInOrchestrator(
             // 재시도 전에 홈으로 나가지 않음: 홈 직후엔 시스템이 앱 띄우기를 막아서(실기기 S23 확인) 재시도가 항상 실패했음.
             // launch 가 CLEAR_TASK 로 첫 화면부터 다시 띄우므로 홈은 필요 없다.
         }
-        return result to scenario
+        val steps = if (tries.size == 1) tries[0] else tries.mapIndexed { i, t -> "[${i + 1}번째 시도]\n$t" }.joinToString("\n")
+        return result.copy(steps = steps) to scenario
     }
 
     private fun isInstalled(pkg: String) = try {
