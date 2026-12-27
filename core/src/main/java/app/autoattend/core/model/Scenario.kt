@@ -22,6 +22,18 @@ data class Scenario(
     val helperPackages: List<String> = emptyList(),
     /** 막혔을 때 이 화면이면 이유로 보여 줄 말 (첫 실행 안내, 로그인 등 사용자가 직접 해야 하는 것) */
     val setup: List<SetupHint> = emptyList(),
-)
+) {
+    /** 같은 스토어의 다른 패키지(통신사별)로 바꿈 */
+    fun withPackage(name: String): Scenario = if (name == targetPackage) this else copy(
+        targetPackage = name,
+        steps = steps.map {
+            when {
+                it is Step.Launch && it.packageName == targetPackage -> it.copy(packageName = name)
+                it is Step.OpenUri && it.packageName == targetPackage -> it.copy(packageName = name)
+                else -> it
+            }
+        },
+    )
+}
 
 data class SetupHint(val selector: Selector, val message: String)

@@ -72,6 +72,7 @@ import app.autoattend.core.model.RunResult
 import app.autoattend.core.scenario.ScenarioSource
 import app.autoattend.core.store.StorePlugin
 import app.autoattend.core.store.StoreRegistryProvider
+import app.autoattend.core.store.installedSummary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -440,8 +441,8 @@ class MainActivity : ComponentActivity() {
             CheckInStatus.INTERRUPTED, CheckInStatus.EXCHANGE_SKIPPED, CheckInStatus.EXCHANGE_UNSURE -> c.orange
             else -> c.green
         }
-        val pkg = stores.firstOrNull { it.id == r.storeId }?.packageName
-        Column(Modifier.fillMaxWidth().clickable { showLog(r, name, pkg) }) {
+        val store = stores.firstOrNull { it.id == r.storeId }
+        Column(Modifier.fillMaxWidth().clickable { showLog(r, name, store) }) {
             // 실패·중단이면 어느 단계에서 왜 막혔는지 전부. 성공한 기록의 단계는 눌러서 보거나 복사·전송하면 나옴
             val detail = if (r.status in DETAIL_STATUSES) r.steps.ifBlank { r.message } else ""
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -449,8 +450,8 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.weight(1f))
                 val small = Modifier.defaultMinSize(minWidth = 1.dp)   // 기본 폭이면 제목이 두 줄이 됨
                 val pad = PaddingValues(horizontal = 10.dp)
-                TextButton(onClick = { copyLog(logText(r, name, pkg)) }, modifier = small, contentPadding = pad) { Text("복사") }
-                TextButton(onClick = { sendLog("$name ${r.status.label}", logText(r, name, pkg)) }, modifier = small, contentPadding = pad) { Text("전송") }
+                TextButton(onClick = { copyLog(logText(r, name, store)) }, modifier = small, contentPadding = pad) { Text("복사") }
+                TextButton(onClick = { sendLog("$name ${r.status.label}", logText(r, name, store)) }, modifier = small, contentPadding = pad) { Text("전송") }
             }
             if (detail.isNotBlank()) {
                 Text(detail, style = MaterialTheme.typography.bodySmall, color = Color.Gray)
@@ -459,14 +460,13 @@ class MainActivity : ComponentActivity() {
     }
 
     /** 기록 전체 + 원인 찾는 데 필요한 버전들. 복사해서 문의에 붙일 수 있게 (개인정보는 안 넣음) */
-    private fun logText(r: RunResult, name: String, pkg: String?): String {
-        val storeVersion = pkg?.let { runCatching { packageManager.getPackageInfo(it, 0).versionName }.getOrNull() } ?: "없음"
+    private fun logText(r: RunResult, name: String, store: StorePlugin?): String {
         return listOf(
             "${time(r.timestamp)}  $name  ${r.status.label}",
             r.message.takeIf { it.isNotBlank() && r.status != CheckInStatus.FAILED && r.status != CheckInStatus.INTERRUPTED || r.steps.isBlank() }.orEmpty(),
             r.steps,
             "",
-            "앱 ${UpdateChecker.installed(this)} · $name $storeVersion",
+            "앱 ${UpdateChecker.installed(this)} · $name: ${store?.installedSummary(this) ?: "없음"}",
             "${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}",
         ).filterIndexed { i, line -> i !in 1..2 || line.isNotBlank() }.joinToString("\n")
     }
@@ -476,8 +476,8 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT < 33) toast("복사했어요")   // 13+ 는 시스템이 알려 줌
     }
 
-    private fun showLog(r: RunResult, name: String, pkg: String?) {
-        val text = logText(r, name, pkg)
+    private fun showLog(r: RunResult, name: String, store: StorePlugin?) {
+        val text = logText(r, name, store)
         val dialog = AlertDialog.Builder(this, dialogTheme()).setTitle("기록").setMessage(text)
             .setPositiveButton("복사") { _, _ -> copyLog(text) }
             .setNeutralButton("전송") { _, _ -> sendLog("$name ${r.status.label}", text) }

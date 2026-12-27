@@ -57,6 +57,21 @@ class ScenarioRunner(
     private fun setupHint(): String =
         setup.firstOrNull { NodeMatcher.findFirst(roots(), listOf(it.selector)) != null }?.let { " → ${it.message}" }.orEmpty()
 
+    /**
+     * 막힌 순간 맨 위 창의 버튼 이름들 (어떤 창이 덮었는지 알려고). 기록이 공개 게시판에 올라가므로
+     * 화면의 다른 글자는 안 넣고, 계정·이메일·금액일 수 있는 것(@, 숫자)도 뺌.
+     */
+    private fun visibleButtons(): String? {
+        val top = roots().firstOrNull() ?: return null
+        val names = LinkedHashSet<String>()
+        NodeMatcher.find(listOf(top)) { n ->
+            val name = (n.text?.ifBlank { null } ?: n.desc)?.trim().orEmpty()
+            if (n.className?.endsWith("Button") == true && name.length in 1..MAX_BUTTON_NAME && name.none { it == '@' || it.isDigit() }) names += name
+            names.size >= MAX_BUTTONS
+        }
+        return names.joinToString(", ").ifEmpty { null }
+    }
+
     /** 맨 앞에 다른 앱이 있을 때 붙일 말. 권한·설정 화면이면 사용자가 직접 끝내야 함 */
     private fun away(pkg: String?): String =
         "($pkg)" + if (pkg != null && SYSTEM_SETUP.any { pkg.endsWith(it) }) " → 권한·설정 화면이 떠 있어요. 스토어를 직접 열어 끝낸 뒤 다시 실행하세요" else ""
@@ -142,6 +157,7 @@ class ScenarioRunner(
                     } else {
                         val reason = r.reason + setupHint()
                         trace += "✕ $short: $reason"
+                        visibleButtons()?.let { trace += "· 보이는 버튼: $it" }
                         return RunResult(scenario.storeId, CheckInStatus.FAILED, "$label: $reason")
                     }
             }
@@ -703,6 +719,8 @@ class ScenarioRunner(
         /** 실행 한 번에 팝업 닫기 최대 횟수 (닫기 문구가 본문에 있어도 무한히 누르지 않게) */
         const val MAX_DISMISS = 3
         const val MAX_CLOSE_FIRST = 5
+        const val MAX_BUTTONS = 6
+        const val MAX_BUTTON_NAME = 15
         /** 덮은 창을 닫고 다음 창이 이어서 뜨는지 기다림 */
         const val BLOCKER_GAP_MS = 1_500L
         /** 누른 뒤 덮는 창이 떴는지 보기 전까지 */

@@ -1,7 +1,6 @@
 package app.autoattend.automation
 
 import android.content.Context
-import android.content.pm.PackageManager
 import android.util.Log
 import app.autoattend.core.data.AppSettings
 import app.autoattend.core.data.CheckInHistory
@@ -14,6 +13,7 @@ import app.autoattend.core.scenario.RunControl
 import app.autoattend.core.scenario.ScenarioRunner
 import app.autoattend.core.scenario.ScenarioSource
 import app.autoattend.core.store.StorePlugin
+import app.autoattend.core.store.installedPackage
 import app.autoattend.core.store.StoreRegistry
 import app.autoattend.core.ui.UiDriver
 import kotlinx.coroutines.CancellationException
@@ -48,10 +48,13 @@ internal class CheckInOrchestrator(
             registry.all.filter { it.id == onlyStoreId && (force || !history.isDoneToday(it.id)) }
         } else {
             registry.all.filter {
-                settings.isStoreEnabled(it.id) && isInstalled(it.packageName) &&
+                settings.isStoreEnabled(it.id) && it.installedPackage(context) != null &&
                     settings.nextStartDate(it.id) == null && (force || !history.isDoneToday(it.id))
             }
         }
+
+    /** 잠금 해제로 저절로 돌릴 게 있는지. 오늘 여러 번 실패한 스토어만 남았으면 그만 (실패 알림은 이미 감) */
+    fun shouldRunOnUnlock(): Boolean = pending(force = false).any { history.failsToday(it.id) < MAX_UNLOCK_FAILS }
 
     /** 이미 실행 중이면 null */
     suspend fun run(
@@ -141,11 +144,11 @@ internal class CheckInOrchestrator(
     }
 
     private suspend fun runStore(store: StorePlugin): Pair<RunResult, Scenario?> {
-        if (!isInstalled(store.packageName)) {
-            return RunResult(store.id, CheckInStatus.SKIPPED, "앱이 설치되어 있지 않음") to null
-        }
+        val pkg = store.installedPackage(context)
+            ?: return RunResult(store.id, CheckInStatus.SKIPPED, "앱이 설치되어 있지 않음") to null
         val scenario = try {
-            ScenarioSource.load(context, store)
+            // 직접 고친 시나리오가 다른 앱을 가리키면 그대로 둠
+            ScenarioSource.load(context, store).let { if (it.targetPackage in store.packageNames) it.withPackage(pkg) else it }
         } catch (e: Exception) {
             return RunResult(store.id, CheckInStatus.FAILED, "시나리오 오류: ${e.message}") to null
         }
@@ -179,15 +182,10 @@ internal class CheckInOrchestrator(
         return result.copy(steps = steps) to scenario
     }
 
-    private fun isInstalled(pkg: String) = try {
-        context.packageManager.getPackageInfo(pkg, 0); true
-    } catch (e: PackageManager.NameNotFoundException) {
-        false
-    }
-
     companion object {
         private const val TAG = "AutoAttend"
         private const val MAX_ATTEMPTS = 2
+        private const val MAX_UNLOCK_FAILS = 3
 
         fun failDumpName(storeId: String) = "fail_$storeId.txt"
         const val EXCHANGE_DUMP = "exchange.txt"

@@ -112,6 +112,15 @@ class ScenarioRunnerTest {
         assertTrue(r.steps, r.steps.endsWith("못 찾음 → 로그인하세요"))
     }
 
+    /** 막힌 화면의 버튼 이름만 남김. 버튼이 아닌 글자와 계정·금액은 안 남김 (기록이 공개될 수 있음) */
+    @Test fun failureListsVisibleButtonsOnly() = runTest {
+        fun b(t: String) = FakeNode(text = t, className = "android.widget.Button")
+        val sheet = FakeNode(children = listOf(FakeNode(text = "홍길동님 안녕하세요"), b("나중에 하기"), b("확인"), b("me@mail.com"), b("5000원 충전")))
+        val d = FakeDriver(listOf(sheet, b("뒤에 깔린 버튼")))
+        val r = runner(d).run(scenario(Step.Click(listOf(Selector(text = "출석체크")), 1_000)))
+        assertTrue(r.steps, r.steps.endsWith("못 찾음\n· 보이는 버튼: 나중에 하기, 확인"))
+    }
+
     @Test fun permissionScreenAtLaunchIsExplained() = runTest {
         val d = FakeDriver().apply { foreground = "com.android.permissioncontroller" }
         val r = runner(d).run(scenario(Step.Launch("com.t"), outcome))

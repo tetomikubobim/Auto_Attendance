@@ -23,6 +23,9 @@ class CheckInHistory(context: Context) {
      */
     fun failStreak(storeId: String): Int = prefs.getInt(KEY_FAIL_DAYS + storeId, 0)
 
+    /** 오늘 실패한 횟수 (잠금 해제 때마다 끝없이 다시 돌지 않게) */
+    fun failsToday(storeId: String): Int = countFails(recent(), storeId, today())
+
     fun record(result: RunResult) {
         val log = JSONArray(prefs.getString(KEY_LOG, "[]"))
         val trimmed = JSONArray()
@@ -39,8 +42,8 @@ class CheckInHistory(context: Context) {
         prefs.edit().apply {
             putString(KEY_LOG, trimmed.toString())
             val id = result.storeId
-            if (result.status.countsAsDone) {
-                putString(KEY_DONE + id, dateOf(result.timestamp).toString())
+            if (result.status.countsAsDone) putString(KEY_DONE + id, dateOf(result.timestamp).toString())
+            if (result.status.countsAsDone || result.status == CheckInStatus.FAILED && isUserSide(result.message)) {
                 remove(KEY_FAIL_DAY + id); remove(KEY_FAIL_STEP + id); remove(KEY_FAIL_DAYS + id)
             } else if (result.status == CheckInStatus.FAILED) {
                 val day = dateOf(result.timestamp).toString()
@@ -86,6 +89,12 @@ class CheckInHistory(context: Context) {
 
         /** 실패 메시지 "단계 3/7 누르기 [...]: 못 찾음" → 어느 단계인지 ("단계 3/7 누르기 [...]") */
         fun failedStep(message: String): String = message.substringBefore(": ")
+
+        /** 로그인·권한·설치처럼 사용자가 해결할 실패인지 (→ 할 일). 이런 건 "화면이 바뀐 듯" 으로 세지 않음 */
+        fun isUserSide(message: String): Boolean = " → " in message || "앱 실행 실패" in message
+
+        fun countFails(results: List<RunResult>, storeId: String, day: LocalDate): Int =
+            results.count { it.storeId == storeId && it.status == CheckInStatus.FAILED && dateOf(it.timestamp) == day }
 
         /** 길면 가운데를 뺌. 기록은 맨 앞(언제·어디)과 맨 뒤(막힌 단계·버전)가 중요하므로 */
         fun shorten(text: String, max: Int): String {

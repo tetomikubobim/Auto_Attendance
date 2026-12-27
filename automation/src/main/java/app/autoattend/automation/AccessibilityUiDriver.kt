@@ -42,7 +42,7 @@ internal class AccessibilityUiDriver(private val service: AccessibilityService) 
         val intent = service.packageManager.getLaunchIntentForPackage(packageName)
         if (intent == null) {
             val off = runCatching { !service.packageManager.getApplicationInfo(packageName, 0).enabled }.getOrDefault(false)
-            launchError = if (off) "앱이 \"사용 안 함\" 상태" else "열 수 있는 화면이 없음"
+            launchError = if (off) "앱이 \"사용 안 함\" 상태" else "열 수 있는 화면이 없음 (스토어 앱을 최신 버전으로 설치하세요)"
             return false
         }
         // 이전에 보던 화면이 아니라 항상 첫 화면부터 (시나리오가 첫 화면을 전제로 함)

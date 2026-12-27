@@ -3,5 +3,7 @@
     <!-- Android 11+ 에서 이 앱의 설치 여부 확인·실행을 하려면 필요. 스토어 모듈마다 자기 것만 선언 -->
     <queries>
         <package android:name="com.skt.skaf.A000Z00040" />
+        <package android:name="com.kt.olleh.storefront" />
+        <package android:name="com.lguplus.appstore" />
     </queries>
 </manifest>

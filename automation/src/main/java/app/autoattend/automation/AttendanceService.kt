@@ -120,6 +120,7 @@ class AttendanceService : AccessibilityService() {
             CheckInNotifier.cancelPending(this)
             return
         }
+        if (!orchestrator.shouldRunOnUnlock()) return
         scope.launch {
             delay(UNLOCK_DELAY_MS)   // 잠금 화면 애니메이션이 끝나고 홈이 뜰 때까지
             if (isUsable()) runCheckIn(force = false)
