@@ -1,0 +1,77 @@
+{
+  "storeId": "galaxy",
+  "version": 1,
+  "targetPackage": "com.sec.android.app.samsungapps",
+  "_note": "2026-12 실기기(S23, 갤럭시 스토어 4.6.12) 확인: 하단 '혜택' 탭 → 상단 '출석체크' 바로가기 → 이벤트 웹페이지를 내려 '출석 체크하기' → 잠깐 뜨는 '출석 체크가 완료되었습니다' 문구. 위치·배치에 의존하지 않고 문구(label, 공백 무시)로만 찾는다. 이벤트 이름(위클리 출석체크 [게임명])은 매주 바뀌므로 쓰지 않는다.",
+  "_dismiss_note": "광고·공지 팝업 닫기. 언제 뜨든 단계가 찾는 버튼이 안 보이면 이걸 누름 (실행당 최대 3번). '오늘 그만 보기' 를 먼저 눌러 재시도 때 다시 안 뜨게.",
+  "dismiss": [ { "label": "오늘그만보기" }, { "label": "오늘하루보지않기" }, { "text": "닫기" }, { "desc": "닫기" } ],
+  "_exchange_note": "출석 뒤 같은 페이지에서 개근상 교환 (설정 '갤럭시 개근상 자동 교환' 켠 경우만). 보상판은 매주 같음(사용자 확인): 교환하기 버튼 4개 = 왼쪽부터 1개 5% / 2개 15% / 3개 20% / 7개 개근상 랜덤쿠폰. 버튼에 글자·설명이 없어(빈 Button, id 는 gmp-UUID) 순서로 찾고, 화면을 찍어 읽은 글자(OCR)로 보상판이 그대로인지 확인한다. 스탬프 정확히 7개 · 버튼 줄 1개 · 글자 확인이 다 맞을 때만 누름. 교환하면 스탬프가 차감됨.",
+  "exchange": {
+    "name": "개근상",
+    "counter": "누적스탬프수량:(\\d+)개",
+    "need": 7,
+    "slots": 4,
+    "slot": 4,
+    "slotTexts": [ ["5%"], ["15%"], ["20%"], ["개근상", "교환"] ],
+    "screenTexts": [ "기프트카드" ],
+    "_then_note": "2026-12-13 실기기: 4번째 버튼 → '개근상 랜덤 할인 쿠폰 받기' 페이지(교환하시겠습니까?, 버튼도 글자 없음) 아래 '개근상 랜덤 혜택 받기' (여기서 스탬프 7개 소진) → '개근상 쿠폰' 페이지의 즉석 당첨 카드(desc '즉석당첨확인') 터치 → 결과가 그림으로 뜸 (그날은 '30% 할인 쿠폰 최대 5,000원 할인')",
+    "then": [
+      { "action": "ocrClick", "text": "개근상랜덤혜택받기", "timeoutMs": 8000, "maxScrolls": 3 },
+      { "action": "click", "timeoutMs": 10000, "anyOf": [ { "desc": "즉석당첨확인" }, { "label": "즉석당첨" } ] }
+    ],
+    "rewards": [
+      { "keyword": "기프트카드", "name": "기프트카드 1만 원권" },
+      { "keyword": "1만원", "name": "기프트카드 1만 원권" },
+      { "keyword": "30%", "name": "30% 할인 쿠폰 (+ 보너스 2,000원 쿠폰)" }
+    ],
+    "timeoutMs": 8000
+  },
+  "steps": [
+    { "action": "launch" },
+
+    { "_note": "하단 탭. 정확히 '혜택' 인 것을 먼저, 없으면 설명에 혜택이 들어간 것", "action": "click", "timeoutMs": 10000,
+      "anyOf": [ { "text": "혜택" }, { "desc": "혜택" } ] },
+
+    { "_note": "혜택 탭 상단 바로가기. 정확히 '출석체크' 를 먼저, 없으면 출석이 들어간 아무 것", "action": "click", "timeoutMs": 8000,
+      "anyOf": [ { "text": "출석체크" }, { "label": "출석체크" }, { "label": "출석" } ] },
+
+    { "_note": "2026-12-14(월) 실기기: 매주 월요일 초기화 뒤엔 출석 버튼 대신 맨 위 '이벤트 참여하기'(desc '갤스로 출석하라 참여하기') → '약관동의' 페이지('전체 동의하기' 체크 → '응모 완료하기'). 평소엔 '참여하기'가 없고 desc '출석체크하기' 가 트리에 있음(화면 밖이어도). 월요일 흐름은 일주일에 한 번뿐이라 단계마다 화면을 dumps/captures/<날짜>/ 에 저장. 응모 완료 뒤 화면은 아직 못 봄 → 첫 실행 캡처로 확인할 것",
+      "action": "branch", "timeoutMs": 15000,
+      "cases": [
+        { "anyOf": [ { "desc": "출석체크하기" }, { "label": "출석체크하기" } ], "steps": [] },
+        { "anyOf": [ { "descContains": "참여하기" }, { "label": "이벤트참여하기" } ], "steps": [
+          { "action": "capture", "name": "monday_1_event" },
+          { "action": "click", "timeoutMs": 5000, "anyOf": [ { "descContains": "참여하기" }, { "label": "이벤트참여하기" } ] },
+          { "action": "waitFor", "timeoutMs": 10000, "anyOf": [ { "label": "전체동의하기" }, { "label": "응모완료하기" } ] },
+          { "action": "delay", "ms": 1000 },
+          { "action": "capture", "name": "monday_2_terms" },
+          { "_note": "체크박스가 트리에 따로 안 보임 → '전체 동의하기'(없으면 '(필수)' 줄) 글자를 누름. 글자 탭으로 체크됨(사용자 확인 2026-12-14) (눌리는 부모가 없으면 그 자리를 탭)", "action": "click", "timeoutMs": 5000,
+            "anyOf": [ { "label": "전체동의하기" }, { "label": "이벤트약관및주의사항(필수)" } ] },
+          { "action": "delay", "ms": 800 },
+          { "action": "capture", "name": "monday_3_agreed" },
+          { "action": "click", "timeoutMs": 5000, "anyOf": [ { "label": "응모완료하기" } ] },
+          { "action": "delay", "ms": 2000 },
+          { "action": "capture", "name": "monday_4_submitted" },
+          { "_note": "2026-12-14: 응모 완료 뒤 팝업 없이 바로 이벤트 페이지로 돌아옴(확인 버튼 없음). 그 직후 첫 출석 누르기는 결과 문구가 안 떴음(재시도에서 성공) → 출석 버튼이 생길 때까지 기다리고 잠깐 더 쉼",
+            "action": "waitFor", "optional": true, "timeoutMs": 10000, "anyOf": [ { "desc": "출석체크하기" } ] },
+          { "action": "delay", "ms": 2000 },
+          { "action": "capture", "name": "monday_5_after" }
+        ] }
+      ] },
+
+    { "_note": "웹페이지 로딩 + 아래로 내려 버튼 찾기", "action": "scrollTo", "maxScrolls": 12,
+      "anyOf": [ { "label": "출석체크하기" }, { "label": "출석하기" } ] },
+    { "action": "click", "timeoutMs": 5000,
+      "anyOf": [ { "label": "출석체크하기" }, { "label": "출석하기" } ] },
+
+    { "_note": "결과 문구는 1~2초만 떴다 사라지므로 짧게 자주 확인 (러너가 0.3초마다 확인)", "action": "outcome", "timeoutMs": 6000,
+      "_rules_note": "페이지 본문(유의사항)에도 '이미', '완료' 같은 낱말이 있으므로 결과 문구는 구체적으로. 2026-12-19 실기기: 그날 첫 출석은 '출석 체크 요청 완료!', 이미 한 날은 '출석 체크가 완료되었습니다'. 문구를 놓쳐도 counter(스탬프 수)가 1 늘면 성공.",
+      "counter": "누적스탬프수량:(\\d+)개",
+      "rules": [
+        { "label": "이미출석", "status": "ALREADY_DONE" },
+        { "label": "출석체크요청완료", "status": "SUCCESS" },
+        { "label": "출석체크가완료", "status": "SUCCESS" },
+        { "label": "출석이완료", "status": "SUCCESS" }
+      ] }
+  ]
+}

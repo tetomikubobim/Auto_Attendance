@@ -1,0 +1,26 @@
+{
+  "storeId": "onestore",
+  "version": 1,
+  "targetPackage": "com.skt.skaf.A000Z00040",
+  "_note": "2026-12 실기기(원스토어 8.41) 확인: 상단 '스마트패스' → '출석패스' 탭 → '출석 일수 8일 / 20일' 과 '1일차'~'20일차' 칸. 다음 칸(N+1일차)을 누르고 숫자가 늘었는지로 판정. 이미 한 날은 눌러도 아무 반응 없음.",
+  "_dismiss_note": "광고·공지 팝업 닫기. 언제 뜨든 단계가 찾는 버튼이 안 보이면 이걸 누름 (실행당 최대 3번). '오늘 그만 보기' 를 먼저 눌러 재시도 때 다시 안 뜨게.",
+  "_popup_seen": "2026-12-11 03:30 예약 실행 중 '오늘 그만 보기 | 닫기' 광고 팝업(다크에덴R)이 뜸. 예전엔 앱을 띄운 직후 2.5초만 팝업을 봐서 늦게 뜨는 건 놓쳤음",
+  "dismiss": [ { "label": "오늘그만보기" }, { "label": "오늘하루보지않기" }, { "text": "닫기" }, { "desc": "닫기" } ],
+  "steps": [
+    { "action": "launch" },
+
+    { "_note": "홈 상단 아이콘(설명 '스마트패스') 또는 혜택 탭 카드", "action": "click", "timeoutMs": 10000,
+      "anyOf": [ { "desc": "스마트패스" }, { "text": "스마트패스" }, { "label": "스마트패스" } ] },
+
+    { "_note": "기본 탭이 출석패스지만 다른 탭이 열려 있을 수도", "action": "click", "optional": true, "timeoutMs": 6000,
+      "anyOf": [ { "text": "출석패스" }, { "label": "출석패스" } ] },
+
+    { "action": "counterClick", "timeoutMs": 6000,
+      "_counter_note": "두 번째 괄호 = 전체 칸 수. 월 단위로 초기화되는데 20칸을 다 채우면 월말까지 누를 칸이 없음 → 다 채움(ALREADY_DONE) 처리",
+      "counter": "(\\d+)일/(\\d+)일",
+      "target": "{next}일차",
+      "ifUnchanged": "ALREADY_DONE",
+      "_resets_note": "매달 1일 초기화(사용자 확인). 다 채우면 다음 달 1일까지 원스토어를 쉼",
+      "resetsMonthly": true }
+  ]
+}

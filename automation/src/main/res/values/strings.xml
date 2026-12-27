@@ -1,0 +1,4 @@
+<resources>
+    <string name="a11y_label">자동 출석체크</string>
+    <string name="a11y_description">갤럭시 스토어·원스토어 앱을 대신 열어 출석체크 버튼을 누르기 위해 화면 내용을 읽고 누릅니다. 출석체크를 실행할 때만 동작하며 읽은 내용을 밖으로 보내지 않습니다.</string>
+</resources>

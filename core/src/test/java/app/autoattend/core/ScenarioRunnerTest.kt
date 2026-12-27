@@ -1,0 +1,314 @@
+package app.autoattend.core
+
+import app.autoattend.core.model.CheckInStatus
+import app.autoattend.core.model.OutcomeRule
+import app.autoattend.core.model.Scenario
+import app.autoattend.core.model.Selector
+import app.autoattend.core.model.Step
+import app.autoattend.core.scenario.ScenarioRunner
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ScenarioRunnerTest {
+
+    private fun TestScope.runner(d: FakeDriver) = ScenarioRunner(d, now = { testScheduler.currentTime })
+
+    private fun scenario(vararg steps: Step) = Scenario("t", 1, "com.t", steps.toList())
+
+    private val outcome = Step.Outcome(
+        listOf(
+            OutcomeRule(Selector(textContains = "이미"), CheckInStatus.ALREADY_DONE),
+            OutcomeRule(Selector(textContains = "완료"), CheckInStatus.SUCCESS),
+        ),
+        timeoutMs = 2_000,
+    )
+
+    @Test fun happyPath() = runTest {
+        val d = FakeDriver(listOf(FakeNode(children = listOf(FakeNode(text = "출석체크")))))
+        d.onClick = { d.screen = listOf(FakeNode(text = "출석 완료!")) }
+        val r = runner(d).run(
+            scenario(Step.Launch("com.t"), Step.Click(listOf(Selector(text = "출석체크")), 1_000), outcome)
+        )
+        assertEquals(CheckInStatus.SUCCESS, r.status)
+        assertEquals(listOf("launch:com.t", "click:출석체크"), d.actions)
+    }
+
+    private fun stamps(n: Int) = listOf(
+        FakeNode(text = "출석하기"),
+        FakeNode(children = listOf(FakeNode(text = "누적 스탬프 수량 : "), FakeNode(text = "$n"), FakeNode(text = "개"))),
+    )
+
+    private suspend fun TestScope.runStamps(before: Int, after: Int): CheckInStatus {
+        val d = FakeDriver(stamps(before))
+        d.onClick = { d.screen = stamps(after) }
+        val judge = outcome.copy(counter = Regex("""누적스탬프수량:(\d+)개"""))
+        return runner(d).run(scenario(Step.Click(listOf(Selector(text = "출석하기")), 1_000), judge)).status
+    }
+
+    @Test fun counterPlusOneIsSuccessWithoutMessage() = runTest { assertEquals(CheckInStatus.SUCCESS, runStamps(5, 6)) }
+
+    @Test fun counterUnchangedOrJumpedIsNotSuccess() = runTest {
+        assertEquals(CheckInStatus.FAILED, runStamps(5, 5))
+        assertEquals(CheckInStatus.FAILED, runStamps(0, 5))   // 로딩 중 0 → 실제 값
+    }
+
+    @Test fun shortLivedMessageRightAfterClickIsSeen() = runTest {
+        val d = FakeDriver(listOf(FakeNode(text = "출석하기")))
+        d.onClick = {
+            d.screen = listOf(FakeNode(text = "완료"))
+            launch { delay(200); d.screen = emptyList() }
+        }
+        val r = runner(d).run(scenario(Step.Click(listOf(Selector(text = "출석하기")), 1_000), outcome))
+        assertEquals(CheckInStatus.SUCCESS, r.status)
+    }
+
+    @Test fun anyOfFallsBackToSecondSelector() = runTest {
+        val d = FakeDriver(listOf(FakeNode(desc = "혜택 탭")))
+        val r = runner(d).run(
+            scenario(Step.Click(listOf(Selector(text = "혜택"), Selector(descContains = "혜택")), 1_000))
+        )
+        assertEquals(CheckInStatus.UNVERIFIED, r.status)
+        assertEquals(listOf("click:혜택 탭"), d.actions)
+    }
+
+    @Test fun missingRequiredElementFails() = runTest {
+        val d = FakeDriver(listOf(FakeNode(text = "다른 화면")))
+        val r = runner(d).run(scenario(Step.Click(listOf(Selector(text = "출석체크")), 1_000), outcome))
+        assertEquals(CheckInStatus.FAILED, r.status)
+        assertTrue(r.message, r.message.contains("단계 1/2"))
+    }
+
+    @Test fun optionalStepFailureContinues() = runTest {
+        val d = FakeDriver(listOf(FakeNode(text = "이미 출석하셨습니다")))
+        val r = runner(d).run(
+            scenario(Step.Click(listOf(Selector(text = "팝업 닫기")), 500, optional = true), outcome)
+        )
+        assertEquals(CheckInStatus.ALREADY_DONE, r.status)
+    }
+
+    @Test fun invisibleNodesIgnored() = runTest {
+        val d = FakeDriver(listOf(FakeNode(text = "출석 완료", isVisible = false)))
+        val r = runner(d).run(scenario(outcome))
+        assertEquals(CheckInStatus.FAILED, r.status)
+    }
+
+    @Test fun scrollUntilFound() = runTest {
+        val d = FakeDriver(listOf(FakeNode(text = "배너")))
+        var scrolls = 0
+        d.onScroll = { if (++scrolls == 3) d.screen = listOf(FakeNode(text = "출석 이벤트")) }
+        val r = runner(d).run(scenario(Step.ScrollTo(listOf(Selector(textContains = "출석")), 5)))
+        assertEquals(CheckInStatus.UNVERIFIED, r.status)
+        assertEquals(3, scrolls)
+    }
+
+    @Test fun viewIdShortForm() = runTest {
+        val d = FakeDriver(listOf(FakeNode(viewId = "com.t:id/attend_btn", text = "GO")))
+        runner(d).run(scenario(Step.Click(listOf(Selector(viewId = "attend_btn")), 500)))
+        assertEquals(listOf("click:GO"), d.actions)
+    }
+
+    @Test fun labelIgnoresSpacesAndMatchesDesc() = runTest {
+        val d = FakeDriver(listOf(FakeNode(text = "출석 체크\n하기"), FakeNode(desc = "혜택 탭")))
+        val r = runner(d).run(
+            scenario(
+                Step.Click(listOf(Selector(label = "출석체크하기")), 500),
+                Step.Click(listOf(Selector(label = "혜택")), 500),
+            )
+        )
+        assertEquals(CheckInStatus.UNVERIFIED, r.status)
+        assertEquals(listOf("click:출석 체크\n하기", "click:혜택 탭"), d.actions)
+    }
+
+    @Test fun exactTextDoesNotMatchLongerText() = runTest {
+        val d = FakeDriver(listOf(FakeNode(text = "혜택 둘러보기")))
+        val r = runner(d).run(scenario(Step.Click(listOf(Selector(text = "혜택")), 500)))
+        assertEquals(CheckInStatus.FAILED, r.status)
+    }
+
+    private fun board(done: Int) = listOf(
+        FakeNode(text = "출석 일수"),
+        FakeNode(text = "${done}일 / 20일"),
+    ) + (1..20).map { FakeNode(desc = "${it}일차") }
+
+    private val counter = Step.CounterClick(Regex("""(\d+)일/\d+일"""), "{next}일차", 2_000, CheckInStatus.ALREADY_DONE)
+
+    @Test fun counterClickSuccess() = runTest {
+        val d = FakeDriver(board(8))
+        d.onClick = { d.screen = board(9) }
+        val r = runner(d).run(scenario(counter))
+        assertEquals(CheckInStatus.SUCCESS, r.status)
+        assertEquals(listOf("click:9일차"), d.actions)   // 19일차가 아니라
+    }
+
+    @Test fun counterClickUnchangedMeansAlreadyDone() = runTest {
+        val d = FakeDriver(board(8))
+        val r = runner(d).run(scenario(counter))
+        assertEquals(CheckInStatus.ALREADY_DONE, r.status)
+    }
+
+    @Test fun counterClickFullBoardFails() = runTest {
+        val d = FakeDriver(board(20))
+        val r = runner(d).run(scenario(counter))
+        assertEquals(CheckInStatus.FAILED, r.status)
+        assertTrue(r.message, r.message.contains("21일차"))
+    }
+
+    // --- 사용자가 끼어든 경우 ---
+
+    private val attend = Step.Click(listOf(Selector(text = "출석체크")), 5_000)
+
+    @Test fun screenOffInterrupts() = runTest {
+        val d = FakeDriver(listOf(FakeNode(text = "출석체크")))
+        d.screenOn = false
+        val r = runner(d).run(
+            scenario(Step.Launch("com.t"), Step.Click(listOf(Selector(text = "닫기")), 500, optional = true), attend)
+        )
+        assertEquals(CheckInStatus.INTERRUPTED, r.status)   // 선택 단계여도 넘어가지 않고 중단
+        assertEquals(listOf("launch:com.t"), d.actions)
+    }
+
+    @Test fun leavingAppInterruptsWithoutClicking() = runTest {
+        // 사용자 앱 화면에도 "출석체크" 글자가 있음 → 눌리면 안 됨
+        val d = FakeDriver(listOf(FakeNode(text = "출석체크", packageName = "com.user")))
+        d.foreground = "com.t"
+        launch { delay(1_000); d.foreground = "com.user" }   // 스토어가 뜬 뒤 사용자가 다른 앱으로
+        val r = runner(d).run(scenario(Step.Launch("com.t"), attend, outcome))
+        assertEquals(CheckInStatus.INTERRUPTED, r.status)
+        assertTrue(r.message, r.message.contains("com.user"))
+        assertEquals(listOf("launch:com.t"), d.actions)
+    }
+
+    @Test fun briefForegroundBlipIsTolerated() = runTest {
+        val d = FakeDriver(listOf(FakeNode(text = "출석체크", packageName = "com.t")))
+        d.foreground = "com.android.systemui"
+        d.onClick = { d.screen = listOf(FakeNode(text = "출석 완료", packageName = "com.t")) }
+        val runner = ScenarioRunner(d, now = { testScheduler.currentTime })
+        launch { delay(1_000); d.foreground = "com.t" }
+        val r = runner.run(scenario(Step.Launch("com.t"), attend, outcome))
+        assertEquals(CheckInStatus.SUCCESS, r.status)
+    }
+
+    @Test fun otherAppWindowsIgnored() = runTest {
+        // 분할 화면: 다른 앱 창에 같은 글자가 있어도 대상 앱 것만 누름
+        val d = FakeDriver(
+            listOf(
+                FakeNode(text = "출석체크", packageName = "com.user"),
+                FakeNode(desc = "앱 버튼", packageName = "com.t", children = listOf(FakeNode(text = "출석체크", packageName = "com.t"))),
+            )
+        )
+        d.foreground = "com.t"
+        var clicked: FakeNode? = null
+        d.onClick = { clicked = it as FakeNode }
+        runner(d).run(scenario(Step.Launch("com.t"), attend))
+        assertEquals("com.t", clicked?.packageName)
+    }
+
+    @Test fun slowLaunchAfterHomeIsNotInterruption() = runTest {
+        // 재시도: 홈 → 실행. 시스템이 몇 초 미뤄서 그동안 런처가 맨 앞
+        val d = FakeDriver(listOf(FakeNode(text = "출석체크", packageName = "com.t")))
+        d.foreground = "com.sec.android.app.launcher"
+        d.onClick = { d.screen = listOf(FakeNode(text = "출석 완료", packageName = "com.t")) }
+        launch { delay(5_000); d.foreground = "com.t" }
+        val r = runner(d).run(scenario(Step.Launch("com.t"), attend, outcome))
+        assertEquals(CheckInStatus.SUCCESS, r.status)
+    }
+
+    @Test fun appNeverAppearsFailsNotInterrupted() = runTest {
+        val d = FakeDriver(emptyList())
+        d.foreground = "com.sec.android.app.launcher"
+        val r = runner(d).run(scenario(Step.Launch("com.t"), attend))
+        assertEquals(CheckInStatus.FAILED, r.status)
+    }
+
+    // --- 언제 뜰지 모르는 팝업 ---
+
+    private val dismissSel = listOf(Selector(label = "오늘그만보기"), Selector(text = "닫기"))
+
+    @Test fun latePopupIsDismissed() = runTest {
+        // 처음엔 아무것도 없다가 3초 뒤 팝업이 화면을 덮음 (밑의 버튼은 안 읽힘). 닫으면 원래 화면
+        val home = listOf(FakeNode(text = "출석체크"))
+        val popup = listOf(FakeNode(text = "광고"), FakeNode(text = "오늘 그만 보기"), FakeNode(text = "닫기"))
+        val d = FakeDriver(emptyList())
+        launch { delay(3_000); d.screen = popup }
+        d.onClick = { n ->
+            when (n.text) {
+                "오늘 그만 보기" -> d.screen = home
+                "출석체크" -> d.screen = listOf(FakeNode(text = "출석 완료"))
+            }
+        }
+        val s = Scenario("t", 1, "com.t", listOf(Step.Launch("com.t"), Step.Delay(4_000), attend, outcome), dismissSel)
+        val r = runner(d).run(s)
+        assertEquals(CheckInStatus.SUCCESS, r.status)
+        assertEquals(listOf("launch:com.t", "click:오늘 그만 보기", "click:출석체크"), d.actions)
+    }
+
+    @Test fun targetVisibleMeansNoDismiss() = runTest {
+        // 본문에 "닫기" 가 있어도 찾는 버튼이 보이면 안 누름
+        val d = FakeDriver(listOf(FakeNode(text = "닫기"), FakeNode(text = "출석체크")))
+        val s = Scenario("t", 1, "com.t", listOf(attend), dismissSel)
+        runner(d).run(s)
+        assertEquals(listOf("click:출석체크"), d.actions)
+    }
+
+    @Test fun dismissIsCapped() = runTest {
+        // 닫아도 계속 남는 "닫기" → 최대 3번만 누르고 원래 단계는 시간 초과로 실패
+        val d = FakeDriver(listOf(FakeNode(text = "닫기")))
+        val s = Scenario("t", 1, "com.t", listOf(attend), dismissSel)
+        val r = runner(d).run(s)
+        assertEquals(CheckInStatus.FAILED, r.status)
+        assertEquals(3, d.actions.count { it == "click:닫기" })
+    }
+
+    private val counterWithTotal =
+        Step.CounterClick(Regex("""(\d+)일/(\d+)일"""), "{next}일차", 2_000, CheckInStatus.ALREADY_DONE)
+
+    @Test fun fullBoardIsDoneNotFailed() = runTest {
+        val d = FakeDriver(board(20))
+        val r = runner(d).run(scenario(counterWithTotal))
+        assertEquals(CheckInStatus.ALREADY_DONE, r.status)
+        assertTrue(d.actions.isEmpty())   // 아무것도 안 누름, 스크롤도 안 함
+    }
+
+    @Test fun monthResetStartsFromDayOne() = runTest {
+        val d = FakeDriver(board(0))
+        d.onClick = { d.screen = board(1) }
+        val r = runner(d).run(scenario(counterWithTotal))
+        assertEquals(CheckInStatus.SUCCESS, r.status)
+        assertEquals(listOf("click:1일차"), d.actions)
+    }
+
+    @Test fun fullMonthlyBoardPausesUntilNextMonth() = runTest {
+        val d = FakeDriver(board(20))
+        // 2026-12-20 12:00 KST
+        val at = java.time.ZonedDateTime.of(2026, 12, 20, 12, 0, 0, 0, java.time.ZoneId.of("Asia/Seoul")).toInstant().toEpochMilli()
+        val r = ScenarioRunner(d, now = { at + testScheduler.currentTime })
+            .run(scenario(counterWithTotal.copy(resetsMonthly = true)))
+        assertEquals(CheckInStatus.ALREADY_DONE, r.status)
+        assertEquals(java.time.LocalDate.of(2027, 1, 1), r.resumeOn)
+    }
+
+    private suspend fun kotlinx.coroutines.test.TestScope.fillOne(from: Int): app.autoattend.core.model.RunResult {
+        val d = FakeDriver(board(from))
+        d.onClick = { d.screen = board(from + 1) }
+        val at = java.time.ZonedDateTime.of(2026, 12, 21, 3, 0, 0, 0, java.time.ZoneId.of("Asia/Seoul")).toInstant().toEpochMilli()
+        return ScenarioRunner(d, now = { at + testScheduler.currentTime })
+            .run(scenario(counterWithTotal.copy(resetsMonthly = true)))
+    }
+
+    @Test fun fillingLastDayPausesRightAway() = runTest {
+        val r = fillOne(19)
+        assertEquals(CheckInStatus.SUCCESS, r.status)
+        assertEquals(java.time.LocalDate.of(2027, 1, 1), r.resumeOn)
+    }
+
+    @Test fun fillingOtherDayDoesNotPause() = runTest {
+        val r = fillOne(18)
+        assertEquals(CheckInStatus.SUCCESS, r.status)
+        assertEquals(null, r.resumeOn)
+    }
+}

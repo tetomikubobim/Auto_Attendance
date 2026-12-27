@@ -1,0 +1,111 @@
+# 자동 출석체크 (AutoAttendance)
+
+갤럭시 스토어·원스토어 출석체크를 접근성 서비스로 대신 눌러 주는 안드로이드 앱.
+앱에서 바로 실행하거나, 정해진 시간·잠금 해제 때 실행하게 할 수 있다 (둘 다 기본 꺼짐).
+
+## 설치
+
+1. [최신 릴리스](https://github.com/tetomikubobim/Auto_Attendance/releases/latest)에서 APK 를 받아 설치 (Android 8.0 이상)
+2. 앱의 "켜기" → 접근성 설정에서 이 앱을 켬
+   - Android 13 이상에서 "제한된 설정"이라며 막히면: 설정 → 애플리케이션 → 이 앱 → 오른쪽 위 ⋮ → **제한된 설정 허용** 뒤 다시 켬
+3. "전체 실행"
+
+새 버전이 나오면 하루 한 번 GitHub 릴리스를 확인해 알림과 앱 화면으로 알려 준다. 내려받기·설치는 직접 한다.
+보상 자동 교환은 Android 11 이상에서만 된다 (화면 글자 인식).
+
+## 구조
+
+```
+app/              화면(Compose) + 스토어 목록 조립(AutoAttendApp)
+core/             모델 · 시나리오 해석(ScenarioParser) · 실행(ScenarioRunner) · 기록/설정
+                  안드로이드 화면과 무관 → 가짜 화면(FakeDriver)으로 단위 테스트
+automation/       접근성 서비스(AttendanceService) · 실제 화면 조작(AccessibilityUiDriver)
+                  · 실행 순서/재시도/기록(CheckInOrchestrator) · 화면 구조 저장(NodeDumper)
+stores/galaxy/    갤럭시 스토어: id, 패키지명, assets/scenarios/galaxy.json
+stores/onestore/  원스토어:     id, 패키지명, assets/scenarios/onestore.json
+```
+
+의존 방향: `app → automation → core`, `app → stores/* → core`. core 는 아무것도 모른다.
+
+**어디를 누를지는 코드가 아니라 시나리오 JSON에 있다.** 스토어 화면이 바뀌면 대개 JSON만 고친다.
+배치·좌표가 아니라 **문구**로 찾고, 공백·줄바꿈은 무시한다 ("출석 체크하기" = "출석체크하기").
+
+## 스토어 추가
+
+1. `stores/새이름/` 모듈 생성 (기존 것 복사): `StorePlugin` 구현 object + `assets/scenarios/<id>.json` + 매니페스트 `<queries>`
+2. `settings.gradle.kts` 에 `include(":stores:새이름")`
+3. `app/build.gradle.kts` 에 `implementation(project(":stores:새이름"))`, `AutoAttendApp` 목록에 추가
+
+## 시나리오 형식
+
+```jsonc
+{
+  "storeId": "galaxy", "version": 1, "targetPackage": "com.sec.android.app.samsungapps",
+  "dismiss": [ { "label": "오늘그만보기" }, { "text": "닫기" } ],   // 언제 뜰지 모르는 팝업의 닫기 버튼
+  "steps": [
+    { "action": "launch" },
+    { "action": "click", "anyOf": [ { "text": "혜택" }, { "desc": "혜택" } ], "timeoutMs": 10000 },
+    { "action": "scrollTo", "anyOf": [ { "label": "출석체크하기" } ], "maxScrolls": 12 },
+    { "action": "click", "anyOf": [ { "label": "출석체크하기" } ] },
+    { "action": "outcome", "timeoutMs": 6000,
+      "rules": [ { "label": "출석체크가완료", "status": "SUCCESS" } ] }
+  ]
+}
+```
+
+| action | 하는 일 |
+|---|---|
+| `launch` | 앱 실행 (`package` 생략 시 targetPackage) |
+| `openUri` | 딥링크/URL 열기 |
+| `waitFor` / `click` | 요소가 나타날 때까지 기다림 / 기다렸다 누름 |
+| `scrollTo` | 보일 때까지 아래로 스크롤 |
+| `delay`, `back` | 쉬기, 뒤로 |
+| `outcome` | 규칙 중 먼저 보이는 문구로 결과 판정 (끝). `counter`(정규식, 첫 그룹=숫자)를 주면 앞 단계 전보다 1 늘었을 때도 SUCCESS |
+| `ocrClick` | 화면을 찍어 읽은 글자(OCR)에서 `text` 를 찾아 그 자리의 눌리는 요소를 누름 (글자 없는 그림 버튼용, Android 11+) |
+| `counterClick` | "8일 / 20일" 같은 숫자를 읽어 "9일차" 칸을 누르고, 숫자가 늘었는지로 판정 (끝). `counter` 정규식에 두 번째 괄호(전체 칸 수)가 있으면 다 채웠을 때 "이미 출석함"으로 끝냄. `"resetsMonthly": true` 면 그때 다음 달 1일(앱에서 "매달 N일부터"를 정했으면 다음 달 N일)까지 그 스토어를 쉬게 함 |
+
+선택자(모두 만족해야 일치, 글자 비교는 공백 무시):
+`label`(글자나 설명에 포함, **기본으로 쓸 것**) · `text`/`desc`(정확히 같음) · `textContains`/`descContains` · `viewId` · `className`.
+`dismiss`: 단계(`click`/`waitFor`/`counterClick`)가 찾는 요소가 안 보이는 동안 이 중 하나가 보이면 눌러서 팝업을 닫는다. 실행당 최대 3번, 결과 판정·스크롤 중에는 안 누름.
+`anyOf` 는 앞에서부터 시도한다. 어느 단계든 `"optional": true` 면 실패해도 계속한다. 모르는 키(`_note`)는 무시한다.
+
+### 보상 교환 (`exchange`, 갤럭시 개근상)
+
+출석 뒤 같은 페이지에서 이어서 실행 (설정 "갤럭시 개근상 자동 교환"을 켠 경우만). `counter` 로 읽은 스탬프가 정확히 `need` 개이고,
+글자 없는 버튼이 `slots` 개 나란히 있는 줄이 딱 하나이고, OCR 로 칸마다 `slotTexts`·화면에 `screenTexts` 가 보일 때만 `slot` 번째를 누른다.
+그다음 `then` 단계(확인 페이지·결과 카드)를 하고, 새로 뜬 글자에서 `rewards` 의 `keyword` 로 받은 보상을 찾아 알림을 보낸다.
+
+### 재빌드 없이 휴대폰에서 고치기
+
+- 앱의 **화면 구조 저장** → 5초 안에 스토어 화면으로 이동 → `Android/data/app.autoattend/files/dumps/` 에 글자·설명·ID 목록이 저장됨
+- 고친 JSON을 `Android/data/app.autoattend/files/scenarios/<storeId>.json` 에 두면 내장 시나리오 대신 쓰임
+
+## 빌드
+
+```bash
+export JAVA_HOME=/c/Android/jdk17
+export GRADLE_USER_HOME=C:/Android/gradle-home   # 사용자 폴더 경로에 한글이 있으면 단위 테스트 실행기가 깨짐
+./gradlew :core:testDebugUnitTest :app:assembleDebug
+```
+
+## 언제 실행되나
+
+| 트리거 | 동작 |
+|---|---|
+| 잠금 해제 (설정 "잠금 해제 시 자동 실행", **기본 꺼짐**) | 잠금을 풀 때 안 한 스토어만 실행 |
+| 정해진 시간 (설정 "예약 실행") | 폰 사용 중 → "대기 중" 알림, 눌러야 실행 (설정 "폰 사용 중에도 바로 실행" 켜면 바로 실행) / **잠금 없음·밀기** → 화면을 켜고 실행 후 다시 끔 / **보안 잠금** → "출석체크 대기 중" 알림, **알림을 눌러야** 실행 |
+| 실행 중 끼어들기 (홈·전원·다른 앱) | "중단됨" 기록 + "멈췄어요" 알림, **알림을 눌러야** 이어서 실행 |
+| 앱의 "전체 실행" | 오늘 안 한 스토어만 실행 |
+| 스토어 카드의 "실행" | 오늘 했어도 다시 실행 |
+
+보안 잠금(PIN·패턴·지문)은 앱이 풀 수 없다. 그래서 예약 실행으로 화면을 켜는 건 잠금이 없을 때만 한다.
+알람은 재부팅·앱 업데이트·시간 변경 때 다시 건다 (`RescheduleReceiver`).
+
+## 한계 · 알아 둔 것
+
+- 실제로 누르려면 화면이 켜져 있고 잠금이 풀려 있어야 한다.
+- 접근성 서비스는 **모든 이벤트를 받아야** 한다 (`typeAllMask`). 서비스 쪽 화면 트리 캐시가 이벤트로 갱신되기 때문에, 안 받으면 탭 전환 뒤에도 옛 화면을 본다.
+- 스토어 앱은 항상 첫 화면부터 연다 (`FLAG_ACTIVITY_CLEAR_TASK`). 이전에 보던 화면에서 시작하면 시나리오가 어긋난다.
+- 갤럭시 스토어 출석 페이지는 웹페이지(WebView)인데, 접근성 서비스가 켜져 있으면 글자가 읽힌다. 결과 문구는 1~2초만 떴다 사라진다.
+- 갤럭시 스토어는 매주 월요일 초기화 후 약관 동의를 새로 받는다 — 시나리오가 **자동으로 동의하고** 진행한다.
+- 원스토어는 이미 출석한 날 칸을 눌러도 반응이 없어서 "숫자 그대로 = 이미 출석" 으로 본다.

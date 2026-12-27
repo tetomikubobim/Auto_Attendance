@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  화면은 폴링으로 읽고 이벤트 내용은 쓰지 않는다. 그래도 이벤트를 받아야 하는 이유:
+  시스템이 서비스 쪽에 화면 트리를 캐시해 두고 "이벤트가 올 때" 갱신한다. 이벤트를 안 받으면
+  같은 화면 안에서 탭만 바뀐 경우 옛날 트리를 계속 보게 된다 (실기기에서 확인됨).
+
+  canTakeScreenshot: 갤럭시 출석 보상판은 글자 없는 그림 버튼이라, 교환 전에 화면을 찍어 글자를 읽어(OCR) 확인한다.
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityEventTypes="typeAllMask"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews"
+    android:canRetrieveWindowContent="true"
+    android:canPerformGestures="true"
+    android:canTakeScreenshot="true"
+    android:notificationTimeout="200"
+    android:description="@string/a11y_description" />
