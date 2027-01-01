@@ -21,7 +21,34 @@ import app.autoattend.core.data.AppSettings
 class ScheduleReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == ACTION_FIRE) onFire(context)
+        when (intent.action) {
+            ACTION_FIRE -> onFire(context)
+            ACTION_SCREEN_OFF_FIRE -> onScreenOffFire(context)
+        }
+    }
+
+    /** 화면을 끄고 정한 시간이 지남 (ScreenOffTimer) */
+    private fun onScreenOffFire(context: Context) {
+        val settings = AppSettings(context)
+        val service = AttendanceService.instance ?: return
+        if (!settings.screenOffEnabled || settings.stoppedToday || service.isRunning || !service.shouldRunByItself()) return
+        if (ScreenOffTimer.inCall(context)) return
+        val pm = context.getSystemService(PowerManager::class.java)
+        val km = context.getSystemService(KeyguardManager::class.java)
+        when (ScreenOffTimer.decide(pm.isInteractive, km.isKeyguardLocked, km.isDeviceLocked, settings.lockedNoticeToday)) {
+            ScreenOffTimer.OffAction.WAKE -> wake(context)
+            ScreenOffTimer.OffAction.NOTIFY -> {
+                settings.lockedNoticeToday = true
+                LockCheck.atSchedule(context, locked = true)
+                notifyPending(context, locked = true)
+            }
+            ScreenOffTimer.OffAction.SKIP -> Unit
+        }
+    }
+
+    private fun wake(context: Context) {
+        LockCheck.atSchedule(context, locked = false)
+        context.startActivity(Intent(context, WakeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     private fun onFire(context: Context) {
@@ -38,10 +65,7 @@ class ScheduleReceiver : BroadcastReceiver() {
         val km = context.getSystemService(KeyguardManager::class.java)
         when (decide(pm.isInteractive, km.isKeyguardLocked, km.isDeviceLocked, AppSettings(context).runWhileInUse)) {
             FireAction.RUN -> service.requestRun(force = false)
-            FireAction.WAKE -> {
-                LockCheck.atSchedule(context, locked = false)
-                context.startActivity(Intent(context, WakeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }
+            FireAction.WAKE -> wake(context)
             FireAction.NOTIFY -> {
                 if (km.isDeviceLocked) LockCheck.atSchedule(context, locked = true)
                 notifyPending(context, km.isDeviceLocked)
@@ -53,6 +77,7 @@ class ScheduleReceiver : BroadcastReceiver() {
 
     companion object {
         const val ACTION_FIRE = "app.autoattend.action.SCHEDULE_FIRE"
+        const val ACTION_SCREEN_OFF_FIRE = "app.autoattend.action.SCREEN_OFF_FIRE"
 
         /**
          * keyguardLocked: 잠금 화면이 떠 있음(밀기 포함) / deviceLocked: PIN·패턴·지문이 있어야 풀림.

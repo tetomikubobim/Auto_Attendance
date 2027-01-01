@@ -27,6 +27,8 @@ class ScenarioRunner(
     private val now: () -> Long = System::currentTimeMillis,   // 테스트에서 가상 시계로 바꿔 끼움
     /** 화면 위 재생/멈춤/리트라이 버튼. null 이면 사용자 조작 없음 */
     private val control: RunControl? = null,
+    /** 접속 지연으로 기다리기 시작할 때 사용자에게 알릴 말 */
+    private val onWait: suspend (String) -> Unit = {},
 ) {
     private sealed interface StepResult {
         data object Ok : StepResult
@@ -54,8 +56,16 @@ class ScenarioRunner(
     private var setup: List<SetupHint> = emptyList()
 
     /** 막힌 화면이 첫 실행 안내·로그인이면 뭘 해야 하는지. 아니면 빈 글자 */
-    private fun setupHint(): String =
-        setup.firstOrNull { NodeMatcher.findFirst(roots(), listOf(it.selector)) != null }?.let { " → ${it.message}" }.orEmpty()
+    private fun setupHint(): String {
+        blocked = setup.firstOrNull { NodeMatcher.findFirst(roots(), listOf(it.selector)) != null }
+        return blocked?.let { " → ${it.message}" }.orEmpty()
+    }
+
+    /** 이번에 막힌 화면 (setup 중 하나) */
+    private var blocked: SetupHint? = null
+
+    /** 접속 지연으로 기다린 횟수. 재시도 때 또 처음부터 세지 않게 run 마다 지우지 않음 */
+    private var busyWaits = 0
 
     /**
      * 막힌 순간 맨 위 창의 버튼 이름들 (어떤 창이 덮었는지 알려고). 기록이 공개 게시판에 올라가므로
@@ -107,7 +117,34 @@ class ScenarioRunner(
 
     suspend fun run(scenario: Scenario): RunResult {
         trace.clear()
-        return runSteps(scenario).copy(steps = trace.joinToString("\n"))
+        while (true) {
+            blocked = null
+            var r = runSteps(scenario)
+            val waitMs = blocked?.waitMs ?: 0
+            if (r.status == CheckInStatus.FAILED && waitMs > 0 && busyWaits < MAX_BUSY_WAITS) {
+                busyWaits++
+                trace += "· 접속 지연, ${waitMs / 1_000}초 뒤 처음부터 다시 ($busyWaits/$MAX_BUSY_WAITS)"
+                try {
+                    waitBusy(waitMs)
+                    continue
+                } catch (e: Interrupted) {
+                    trace += "✕ 기다리는 중 중단됨, ${e.reason}"
+                    r = RunResult(scenario.storeId, CheckInStatus.INTERRUPTED, "접속 지연으로 기다리는 중: ${e.reason}")
+                }
+            }
+            return r.copy(steps = trace.joinToString("\n"))
+        }
+    }
+
+    /** 아무것도 안 누르고 기다림. 멈춤·리트라이 버튼과 사용자가 나가는 것은 평소처럼 봄 */
+    private suspend fun waitBusy(ms: Long) {
+        log("  접속 지연, ${ms / 1_000}초 기다림 ($busyWaits/$MAX_BUSY_WAITS)")
+        onWait("접속이 밀려 있어요. ${ms / 1_000}초 뒤 다시 해요 ($busyWaits/$MAX_BUSY_WAITS)")
+        val end = clock() + ms
+        while (clock() < end) {
+            guard()
+            delay(pollMs)
+        }
     }
 
     private suspend fun runSteps(scenario: Scenario): RunResult {
@@ -121,7 +158,7 @@ class ScenarioRunner(
                 if (step !is Step.Launch && step !is Step.OpenUri) guard()
                 // 다음이 결과 판정이면, 누르기 전 숫자(스탬프 수)를 적어 둠
                 (next as? Step.Outcome)?.counter?.let { counterBefore = readJoinedCounter(it) }
-                execute(step).also {
+                executeOrRepress(step, scenario.steps.getOrNull(i - 1)).also {
                     if (it == StepResult.Ok) when (step) {
                         is Step.Launch -> guardPackage = true
                         // 패키지 없이 연 링크는 어느 앱(브라우저 등)으로 열릴지 모름 → 앱 감시 끔
@@ -284,6 +321,20 @@ class ScenarioRunner(
         return all.filter { it.packageName == null || it.packageName in allowed }
     }
 
+    /**
+     * 결과 문구도 없고 숫자도 그대로면 누른 게 안 먹힌 것 → 한 번 더 누르고 다시 판정.
+     * (2026-12-30·31 S23: 갤럭시 출석 페이지가 막 떴을 때 누른 게 안 먹혀 1차 실패)
+     */
+    private suspend fun executeOrRepress(step: Step, previous: Step?): StepResult {
+        val r = execute(step)
+        if (r !is StepResult.Fail || step !is Step.Outcome || previous !is Step.Click) return r
+        val before = counterBefore ?: return r
+        if (step.counter == null || readJoinedCounter(step.counter) != before) return r
+        log("  누른 게 안 먹힌 듯, 한 번 더")
+        trace += "· 누른 게 안 먹힌 듯, 한 번 더 누름"
+        return if (execute(previous) == StepResult.Ok) execute(step) else r
+    }
+
     private suspend fun execute(step: Step): StepResult = when (step) {
         is Step.Launch -> when {
             !driver.launch(step.packageName) -> StepResult.Fail("앱 실행 실패" + (driver.launchError?.let { ", $it" } ?: ""))
@@ -438,19 +489,22 @@ class ScenarioRunner(
             node = NodeMatcher.findFirst(roots(), want)
         }
         if (node == null) return StepResult.Fail("현재 $n, 누를 칸 \"$label\" 없음 (다 채웠거나 화면 변경)")
-        guard()
-        if (!driver.click(node)) return StepResult.Fail("\"$label\" 누르기 실패")
-
-        val deadline = clock() + step.timeoutMs
-        while (clock() < deadline) {
-            delay(pollMs)
+        // 누른 게 안 먹혀도 숫자는 그대로라 "이미 함"으로 잘못 넘어감 → 한 번 더 눌러 보고 판정 (이미 한 날은 눌러도 반응 없음)
+        for (press in 1..COUNTER_PRESSES) {
             guard()
-            val after = readCounter(step.counter)?.n
-            if (after != null && after > n) {
-                // 방금 마지막 칸을 채웠으면 내일 또 열어 보지 않고 바로 쉼
-                val full = step.resetsMonthly && c.total != null && after >= c.total
-                return StepResult.Done(CheckInStatus.SUCCESS, "$n → $after", resumeOn = if (full) nextMonthStart() else null)
+            if (!driver.click(node ?: break)) return StepResult.Fail("\"$label\" 누르기 실패")
+            val deadline = clock() + step.timeoutMs
+            while (clock() < deadline) {
+                delay(pollMs)
+                guard()
+                val after = readCounter(step.counter)?.n
+                if (after != null && after > n) {
+                    // 방금 마지막 칸을 채웠으면 내일 또 열어 보지 않고 바로 쉼
+                    val full = step.resetsMonthly && c.total != null && after >= c.total
+                    return StepResult.Done(CheckInStatus.SUCCESS, "$n → $after", resumeOn = if (full) nextMonthStart() else null)
+                }
             }
+            node = NodeMatcher.findFirst(roots(), want)
         }
         return StepResult.Done(step.ifUnchanged, "\"$label\" 눌렀으나 $n 그대로 (이미 출석한 날로 판단)")
     }
@@ -719,6 +773,10 @@ class ScenarioRunner(
         /** 실행 한 번에 팝업 닫기 최대 횟수 (닫기 문구가 본문에 있어도 무한히 누르지 않게) */
         const val MAX_DISMISS = 3
         const val MAX_CLOSE_FIRST = 5
+        /** 접속 지연 화면에서 기다렸다 다시 하는 최대 횟수 (스토어 하나 실행당) */
+        const val MAX_BUSY_WAITS = 3
+        /** 숫자 칸(CounterClick)을 누르는 최대 횟수 */
+        const val COUNTER_PRESSES = 2
         const val MAX_BUTTONS = 6
         const val MAX_BUTTON_NAME = 15
         /** 덮은 창을 닫고 다음 창이 이어서 뜨는지 기다림 */

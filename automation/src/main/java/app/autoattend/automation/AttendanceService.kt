@@ -17,6 +17,7 @@ import android.widget.Toast
 import androidx.core.content.ContextCompat
 import app.autoattend.automation.trigger.CheckInNotifier
 import app.autoattend.automation.trigger.LockCheck
+import app.autoattend.automation.trigger.ScreenOffTimer
 import app.autoattend.automation.update.UpdateChecker
 import app.autoattend.core.data.AppSettings
 import app.autoattend.core.data.CheckInHistory
@@ -47,6 +48,7 @@ class AttendanceService : AccessibilityService() {
     private val unlockReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             if (i.action == Intent.ACTION_SCREEN_OFF) return onScreenOff()
+            screenOffByUs = false   // 이미 꺼진 화면을 끄려 했으면 표시가 남아, 다음에 사용자가 끈 걸 우리가 끈 걸로 봄
             markUnlocked()
             if (i.action != Intent.ACTION_USER_PRESENT) return
             UpdateChecker.checkIfDue(c)   // 하루 한 번
@@ -78,12 +80,13 @@ class AttendanceService : AccessibilityService() {
         }
     }
 
-    /** 화면을 끄자마자 잠기는지 봄 (잠금 안내용) */
+    /** 화면 끈 뒤 실행 알람을 걸고, 끄자마자 잠기는지 봄 (잠금 안내용) */
     private fun onScreenOff() {
         val at = SystemClock.elapsedRealtime()
         val wasUnlocked = unlocked
         unlocked = false
         if (screenOffByUs) { screenOffByUs = false; return }   // 우리가 끈 건 원래 바로 잠김
+        if (wasUnlocked) ScreenOffTimer.start(this)   // 잠금 화면만 켜졌다 꺼진 거면 걸려 있던 알람을 그대로 둠
         scope.launch {
             delay(LockCheck.CHECK_AFTER_MS)
             LockCheck.afterScreenOff(this@AttendanceService, wasUnlocked, SystemClock.elapsedRealtime() - at)
@@ -96,7 +99,9 @@ class AttendanceService : AccessibilityService() {
     private var unlocked = false
 
     private fun markUnlocked() {
-        if (isUsable()) unlocked = true
+        if (!isUsable()) return
+        unlocked = true
+        ScreenOffTimer.cancel(this)   // 폰을 다시 쓰는 중
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
@@ -106,6 +111,7 @@ class AttendanceService : AccessibilityService() {
         instance = null
         if (::overlay.isInitialized) overlay.hide()
         runCatching { unregisterReceiver(unlockReceiver) }
+        ScreenOffTimer.cancel(this)
         scope.cancel()
         super.onDestroy()
     }
@@ -120,7 +126,7 @@ class AttendanceService : AccessibilityService() {
             CheckInNotifier.cancelPending(this)
             return
         }
-        if (!orchestrator.shouldRunOnUnlock()) return
+        if (AppSettings(this).stoppedToday || !orchestrator.shouldRunOnUnlock()) return
         scope.launch {
             delay(UNLOCK_DELAY_MS)   // 잠금 화면 애니메이션이 끝나고 홈이 뜰 때까지
             if (isUsable()) runCheckIn(force = false)
@@ -176,6 +182,7 @@ class AttendanceService : AccessibilityService() {
             }
         }
         if (interrupted) {
+            AppSettings(this).stoppedToday = true
             // 저절로 다시 시작하지 않음. 알림을 남기고, 사용자가 누르면 이어서
             if (orchestrator.pending(force = false).isNotEmpty()) {
                 CheckInNotifier.showInterrupted(this)
@@ -203,6 +210,9 @@ class AttendanceService : AccessibilityService() {
 
     /** 오늘 할 출석체크가 남아 있는지 (예약 알람이 확인용으로 씀) */
     fun hasPending(): Boolean = orchestrator.pending(force = false).isNotEmpty()
+
+    /** 저절로 돌려도 되는지: 할 게 남았고, 오늘 여러 번 실패한 것만 남은 게 아님 */
+    fun shouldRunByItself(): Boolean = orchestrator.shouldRunOnUnlock()
 
     /** 앱 창들 (팝업 포함). 없으면 활성 창 */
     private fun appRoots() = windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }

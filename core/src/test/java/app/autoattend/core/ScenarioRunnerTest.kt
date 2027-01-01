@@ -112,6 +112,47 @@ class ScenarioRunnerTest {
         assertTrue(r.steps, r.steps.endsWith("못 찾음 → 로그인하세요"))
     }
 
+    private val busy = listOf(FakeNode(text = "사용자 급증으로 접속이 지연되고 있습니다."))
+    private val busyScenario = Scenario("t", 1, "com.t",
+        listOf(Step.Launch("com.t"), Step.Click(listOf(Selector(text = "출석체크")), 1_000), outcome),
+        setup = listOf(SetupHint(Selector(label = "사용자급증으로접속이지연"), "사람이 몰렸어요", waitMs = 60_000)))
+
+    /** 접속 지연이면 기다렸다가 앱을 처음부터 다시 */
+    @Test fun busyScreenWaitsThenSucceeds() = runTest {
+        val d = FakeDriver(busy)
+        d.onClick = { d.screen = listOf(FakeNode(text = "출석 완료!")) }
+        launch {
+            delay(30_000)
+            d.screen = listOf(FakeNode(text = "출석체크"))
+        }
+        val r = runner(d).run(busyScenario)
+        assertEquals(CheckInStatus.SUCCESS, r.status)
+        assertEquals(listOf("launch:com.t", "launch:com.t", "click:출석체크"), d.actions)
+        assertTrue(r.steps, r.steps.contains("접속 지연, 60초 뒤 처음부터 다시 (1/3)"))
+        assertTrue("60초 이상 기다려야 함", testScheduler.currentTime >= 60_000)
+    }
+
+    /** 계속 막히면 3번까지만. 바깥 재시도(같은 runner 로 또 run)에서는 더 안 기다림 */
+    @Test fun busyScreenGivesUpAfterThreeWaits() = runTest {
+        val d = FakeDriver(busy)
+        val runner = runner(d)
+        val r = runner.run(busyScenario)
+        assertEquals(CheckInStatus.FAILED, r.status)
+        assertTrue(r.message, r.message.endsWith("→ 사람이 몰렸어요"))
+        assertEquals(4, d.actions.count { it == "launch:com.t" })
+        val t = testScheduler.currentTime
+        assertEquals(CheckInStatus.FAILED, runner.run(busyScenario).status)
+        assertTrue(testScheduler.currentTime - t < 10_000)
+    }
+
+    @Test fun leavingWhileBusyWaitInterrupts() = runTest {
+        val d = FakeDriver(busy).apply { foreground = "com.t" }
+        launch { delay(20_000); d.foreground = "com.other" }
+        val r = runner(d).run(busyScenario)
+        assertEquals(CheckInStatus.INTERRUPTED, r.status)
+        assertEquals(1, d.actions.count { it == "launch:com.t" })
+    }
+
     /** 막힌 화면의 버튼 이름만 남김. 버튼이 아닌 글자와 계정·금액은 안 남김 (기록이 공개될 수 있음) */
     @Test fun failureListsVisibleButtonsOnly() = runTest {
         fun b(t: String) = FakeNode(text = t, className = "android.widget.Button")
@@ -194,6 +235,26 @@ class ScenarioRunnerTest {
         val r = runner(d).run(scenario(counter))
         assertEquals(CheckInStatus.SUCCESS, r.status)
         assertEquals(listOf("click:9일차"), d.actions)   // 19일차가 아니라
+    }
+
+    /** 첫 누르기가 안 먹혀도 "이미 함"으로 넘기지 않고 한 번 더 */
+    @Test fun counterClickIgnoredPressIsRepeated() = runTest {
+        val d = FakeDriver(board(8))
+        var presses = 0
+        d.onClick = { if (++presses == 2) d.screen = board(9) }
+        assertEquals(CheckInStatus.SUCCESS, runner(d).run(scenario(counter)).status)
+        assertEquals(listOf("click:9일차", "click:9일차"), d.actions)
+    }
+
+    /** 결과 문구도 없고 스탬프도 그대로면 앱을 다시 띄우기 전에 그 자리에서 한 번 더 */
+    @Test fun ignoredPressIsRepeatedBeforeOutcomeFails() = runTest {
+        val d = FakeDriver(stamps(3))
+        var presses = 0
+        d.onClick = { if (++presses == 2) d.screen = stamps(4) }
+        val judge = outcome.copy(counter = Regex("""누적스탬프수량:(\d+)개"""))
+        val r = runner(d).run(scenario(Step.Click(listOf(Selector(text = "출석하기")), 1_000), judge))
+        assertEquals(CheckInStatus.SUCCESS, r.status)
+        assertEquals(2, d.actions.size)
     }
 
     @Test fun counterClickUnchangedMeansAlreadyDone() = runTest {

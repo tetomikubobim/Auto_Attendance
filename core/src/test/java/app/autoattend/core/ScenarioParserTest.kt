@@ -68,6 +68,13 @@ class ScenarioParserTest {
         }
     }
 
+    @Test fun parsesSetupWait() {
+        val s = ScenarioParser.parse(
+            """{"storeId":"x","targetPackage":"p","setup":[{"label":"지연","message":"m","waitSec":60},{"label":"로그인","message":"m"}],"steps":[]}"""
+        )
+        assertEquals(listOf(60_000L, 0L), s.setup.map { it.waitMs })
+    }
+
     @Test fun parsesDismiss() {
         val s = ScenarioParser.parse(
             """{"storeId":"x","targetPackage":"p","dismiss":[{"label":"오늘그만보기"},{"text":"닫기"}],"steps":[]}"""

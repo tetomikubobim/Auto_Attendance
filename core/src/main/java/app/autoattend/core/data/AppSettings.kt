@@ -20,6 +20,28 @@ class AppSettings(context: Context) {
         get() = prefs.getBoolean("schedule_enabled", false)
         set(v) = prefs.edit().putBoolean("schedule_enabled", v).apply()
 
+    /** 화면을 끄고 screenOffMinutes 분 뒤 실행 (잠겨 있으면 알림만). 기본 꺼짐 */
+    var screenOffEnabled: Boolean
+        get() = prefs.getBoolean("screen_off_enabled", false)
+        set(v) = prefs.edit().putBoolean("screen_off_enabled", v).apply()
+
+    var screenOffMinutes: Int
+        get() = prefs.getInt("screen_off_minutes", 5).coerceIn(1, MAX_SCREEN_OFF_MINUTES)
+        set(v) = prefs.edit().putInt("screen_off_minutes", v.coerceIn(1, MAX_SCREEN_OFF_MINUTES)).apply()
+
+    /** 꺼진 화면을 켜서 실행하는 설정을 하나라도 켰는지 (잠금 안내 대상) */
+    val wakesScreen: Boolean get() = scheduleEnabled || screenOffEnabled
+
+    /** 화면 끈 뒤 실행이 잠금 때문에 안 돼서 오늘 이미 알림을 보냈는지 */
+    var lockedNoticeToday: Boolean
+        get() = prefs.getString("locked_notice_on", null) == CheckInHistory.today().toString()
+        set(v) = prefs.edit().putString("locked_notice_on", if (v) CheckInHistory.today().toString() else null).apply()
+
+    /** 오늘 실행 중에 사용자가 멈췄는지. 그날은 화면을 끄거나 잠금을 풀어도 저절로 다시 안 함 (알림을 눌러 이어서) */
+    var stoppedToday: Boolean
+        get() = prefs.getString("stopped_on", null) == CheckInHistory.today().toString()
+        set(v) = prefs.edit().putString("stopped_on", if (v) CheckInHistory.today().toString() else null).apply()
+
     /**
      * 예약 시간에 폰을 쓰는 중(화면 켜짐·잠금 풀림)이면 바로 실행. 기본 꺼짐:
      * 보던 화면을 갑자기 가져가므로, 꺼져 있으면 "대기 중" 알림만 주고 눌러야 실행.
@@ -109,6 +131,9 @@ class AppSettings(context: Context) {
     companion object {
         /** 2월에도 있는 날까지만 */
         const val MAX_START_DAY = 28
+
+        /** 12시간 59분 (고르는 휠의 끝) */
+        const val MAX_SCREEN_OFF_MINUTES = 12 * 60 + 59
 
         const val THEME_SYSTEM = 0
         const val THEME_LIGHT = 1

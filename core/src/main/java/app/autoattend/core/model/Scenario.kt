@@ -36,4 +36,5 @@ data class Scenario(
     )
 }
 
-data class SetupHint(val selector: Selector, val message: String)
+/** waitMs > 0: 사용자가 할 일이 아니라 기다리면 풀리는 화면(접속 지연). 그만큼 기다렸다가 처음부터 다시 함 */
+data class SetupHint(val selector: Selector, val message: String, val waitMs: Long = 0)

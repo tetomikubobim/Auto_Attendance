@@ -76,7 +76,7 @@ internal class CheckInOrchestrator(
                     control.reset()
                     try {
                         onProgress("${store.displayName} 출석체크 중…")
-                        val (r, scenario) = runStore(store)
+                        val (r, scenario) = runStore(store) { onProgress("${store.displayName} $it") }
                         if (!recorded || !r.status.countsAsDone) {
                             history.record(r)
                             r.resumeOn?.let { settings.setResumeDate(store.id, it) }
@@ -143,7 +143,7 @@ internal class CheckInOrchestrator(
         return listOfNotNull(result)
     }
 
-    private suspend fun runStore(store: StorePlugin): Pair<RunResult, Scenario?> {
+    private suspend fun runStore(store: StorePlugin, onWait: suspend (String) -> Unit): Pair<RunResult, Scenario?> {
         val pkg = store.installedPackage(context)
             ?: return RunResult(store.id, CheckInStatus.SKIPPED, "앱이 설치되어 있지 않음") to null
         val scenario = try {
@@ -152,7 +152,7 @@ internal class CheckInOrchestrator(
         } catch (e: Exception) {
             return RunResult(store.id, CheckInStatus.FAILED, "시나리오 오류: ${e.message}") to null
         }
-        val runner = ScenarioRunner(driver, log = { Log.d(TAG, "[${store.id}] $it") }, control = control)
+        val runner = ScenarioRunner(driver, log = { Log.d(TAG, "[${store.id}] $it") }, control = control, onWait = onWait)
         var result = RunResult(store.id, CheckInStatus.FAILED)
         val tries = mutableListOf<String>()   // 시도마다 단계별 진행
         for (attempt in 1..MAX_ATTEMPTS) {

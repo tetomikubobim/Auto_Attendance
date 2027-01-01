@@ -140,6 +140,48 @@ fun TimePickDialog(initialMinuteOfDay: Int, onDismiss: () -> Unit, onConfirm: (I
     )
 }
 
+/** "1시간 30분" */
+fun durationText(minutes: Int): String = listOfNotNull(
+    (minutes / 60).takeIf { it > 0 }?.let { "${it}시간" },
+    (minutes % 60).takeIf { it > 0 || minutes == 0 }?.let { "${it}분" },
+).joinToString(" ")
+
+/** 화면을 끄고 얼마 뒤에 할지: 시간·분 휠 (1분 단위). canLock: 보안 잠금을 쓰는 폰 */
+@Composable
+fun DurationPickDialog(initialMinutes: Int, canLock: Boolean, onDismiss: () -> Unit, onConfirm: (Int) -> Unit) {
+    var hour by remember { mutableIntStateOf(initialMinutes / 60) }
+    var min by remember { mutableIntStateOf(initialMinutes % 60) }
+    val total = hour * 60 + min
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("화면 끄고 얼마 뒤에") },
+        text = {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    if (total == 0) "1분부터 고를 수 있어요" else "${durationText(total)} 뒤 출석",
+                    style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Wheel(AppSettings.MAX_SCREEN_OFF_MINUTES / 60 + 1, hour, { "$it" }, { hour = it }, Modifier.width(72.dp))
+                    Text("시간", modifier = Modifier.padding(horizontal = 6.dp))
+                    Wheel(60, min, { "$it" }, { min = it }, Modifier.width(72.dp))
+                    Text("분", modifier = Modifier.padding(horizontal = 6.dp))
+                }
+                if (canLock && total >= EXTEND_UNLOCK_MINUTES) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("잠금 해제 유지는 4시간 동안 안 쓰면 풀려요. 4시간보다 짧게 고르세요.", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onConfirm(total) }, enabled = total > 0) { Text("확인") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } },
+    )
+}
+
+/** 잠금 해제 유지(신뢰할 수 있는 장소)가 풀리는 시간 */
+private const val EXTEND_UNLOCK_MINUTES = 4 * 60
+
 private fun dayPart(h: Int) = when (h) {
     in 0..5 -> "새벽"; in 6..11 -> "오전"; in 12..17 -> "오후"; else -> "저녁"
 }

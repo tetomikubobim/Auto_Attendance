@@ -8,7 +8,7 @@ import app.autoattend.core.data.AppSettings
 
 /** 앱을 열 때 띄울 잠금 안내 */
 enum class LockTip {
-    /** 예약 시간에 폰이 잠겨 있어서 알림만 보냄 */
+    /** 예약 시간(또는 화면 끄고 정한 시간 뒤)에 폰이 잠겨 있어서 알림만 보냄 */
     LOCKED_AT_SCHEDULE,
     /** 화면을 끄자마자 잠김 → "측면 버튼으로 바로 잠금" 이 켜진 듯 */
     INSTANT_LOCK,
@@ -16,7 +16,7 @@ enum class LockTip {
 
 /**
  * 측면 버튼 설정값은 일반 앱이 읽을 수 없음 → 화면을 끈 직후 폰이 실제로 잠기는지를 보고 안내한다.
- * 안내는 예약 실행을 켠 사람에게만, 앱을 열 때 창으로 한 번.
+ * 안내는 예약 실행이나 화면 끈 뒤 실행을 켠 사람에게만, 앱을 열 때 창으로 한 번.
  */
 object LockCheck {
 
@@ -36,7 +36,7 @@ object LockCheck {
     /** 화면이 꺼지고 잠시 뒤에 부름. wasUnlocked: 꺼지기 전에 잠금이 풀려 있었는지 (이미 잠긴 화면이 꺼진 건 상관없음) */
     fun afterScreenOff(context: Context, wasUnlocked: Boolean, elapsedMs: Long) {
         val s = AppSettings(context)
-        if (!s.scheduleEnabled || s.lockTipMuted || s.sawInstantLock) return
+        if (!s.wakesScreen || s.lockTipMuted || s.sawInstantLock) return
         val on = context.getSystemService(PowerManager::class.java).isInteractive
         val locked = context.getSystemService(KeyguardManager::class.java).isDeviceLocked
         val delay = runCatching {
@@ -59,7 +59,7 @@ object LockCheck {
         val s = AppSettings(context)
         val name = s.pendingLockTip ?: return null
         s.pendingLockTip = null
-        if (!s.scheduleEnabled || s.lockTipMuted) return null
+        if (!s.wakesScreen || s.lockTipMuted) return null
         if (!context.getSystemService(KeyguardManager::class.java).isDeviceSecure) return null   // 그 사이 잠금을 없앰
         return LockTip.entries.firstOrNull { it.name == name }
     }

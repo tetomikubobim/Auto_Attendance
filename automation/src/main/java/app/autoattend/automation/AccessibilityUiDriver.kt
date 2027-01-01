@@ -125,11 +125,12 @@ internal class AccessibilityUiDriver(private val service: AccessibilityService) 
     override suspend fun readScreenText(saveAs: String?): List<ScreenText>? =
         unobstructed { ScreenReader.read(service, saveAs) }
 
-    /** dumps/captures/<날짜>/<시각>_<name>.png + .txt (덮어쓰지 않음 — 주마다 비교할 수 있게) */
+    /** dumps/captures/<날짜>/<시각>_<name>.png + .txt (덮어쓰지 않음 — 주마다 비교할 수 있게. 30일 지난 날짜는 지움) */
     override suspend fun capture(name: String): Boolean {
         val now = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Seoul"))
-        val base = (service.getExternalFilesDir("dumps") ?: service.filesDir)
-            .resolve("captures/" + now.toLocalDate())
+        val captures = (service.getExternalFilesDir("dumps") ?: service.filesDir).resolve("captures")
+        runCatching { CaptureCleaner.clean(captures, now.toLocalDate()) }
+        val base = captures.resolve(now.toLocalDate().toString())
         val stem = now.format(java.time.format.DateTimeFormatter.ofPattern("HHmmss")) + "_" + name
         val roots = service.windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
             .mapNotNull { it.root }.ifEmpty { listOfNotNull(service.rootInActiveWindow) }

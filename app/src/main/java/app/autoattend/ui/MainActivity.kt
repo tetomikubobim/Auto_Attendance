@@ -61,6 +61,7 @@ import androidx.lifecycle.lifecycleScope
 import app.autoattend.automation.AttendanceService
 import app.autoattend.automation.trigger.CheckInNotifier
 import app.autoattend.automation.trigger.CheckInScheduler
+import app.autoattend.automation.trigger.ScreenOffTimer
 import app.autoattend.automation.trigger.LockCheck
 import app.autoattend.automation.trigger.LockTip
 import app.autoattend.automation.update.UpdateChecker
@@ -71,6 +72,7 @@ import app.autoattend.core.model.CheckInStatus
 import app.autoattend.core.model.RunResult
 import app.autoattend.core.scenario.ScenarioSource
 import app.autoattend.core.store.StorePlugin
+import app.autoattend.core.store.installedPackage
 import app.autoattend.core.store.StoreRegistryProvider
 import app.autoattend.core.store.installedSummary
 import kotlinx.coroutines.CancellationException
@@ -183,7 +185,15 @@ class MainActivity : ComponentActivity() {
         // 알림을 눌러 바로 실행하러 온 거면 스토어로 넘어가니 다음에 앱을 열 때 보여 줌
         if (!startedRun && AttendanceService.instance?.isRunning != true) LockCheck.take(this)?.let(::showLockTip)
         startedRun = false
+        if (wentToAccessibility) {
+            wentToAccessibility = false
+            // "제한된 설정" 은 Android 13 부터. 켜고 돌아왔으면 안내 안 함
+            if (Build.VERSION.SDK_INT >= 33 && !AttendanceService.isEnabled(this)) showGuide("접근성이 안 켜졌어요", ACCESS_GUIDE)
+        }
     }
+
+    /** "켜기"를 눌러 접근성 설정에 다녀오는 중 */
+    private var wentToAccessibility = false
 
     /** 방금 알림을 눌러 실행을 시작했는지 */
     private var startedRun = false
@@ -191,8 +201,8 @@ class MainActivity : ComponentActivity() {
     /** 폰이 잠겨서 자동 출석이 안 된(안 될) 이유와 방법 */
     private fun showLockTip(tip: LockTip) {
         val why = when (tip) {
-            LockTip.LOCKED_AT_SCHEDULE -> "예약 시간에 폰이 잠겨 있어서 자동으로 못 하고 알림만 보냈어요."
-            LockTip.INSTANT_LOCK -> "화면을 끄자마자 폰이 잠겼어요. 이러면 예약 시간에 자동으로 못 하고 알림만 와요. \"측면 버튼으로 바로 잠금\"이 해제되지 않은 것 같아요."
+            LockTip.LOCKED_AT_SCHEDULE -> "폰이 잠겨 있어서 자동으로 못 하고 알림만 보냈어요."
+            LockTip.INSTANT_LOCK -> "화면을 끄자마자 폰이 잠겼어요. 이러면 자동으로 못 하고 알림만 와요. \"측면 버튼으로 바로 잠금\"이 해제되지 않은 것 같아요."
         }
         lockDialog("자동 출석이 안 될 수 있어요", why)
             .setNeutralButton("다시 보지 않기") { _, _ -> settings.lockTipMuted = true }
@@ -318,7 +328,7 @@ class MainActivity : ComponentActivity() {
         val c = LocalStatus.current
         Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("접근성 서비스 꺼짐", color = c.red, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            Button(onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text("켜기") }
+            Button(onClick = { wentToAccessibility = true; startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text("켜기") }
         }
         TextButton(onClick = { showGuide("접근성이 안 켜질 때", ACCESS_GUIDE) }, modifier = Modifier.padding(horizontal = 4.dp)) { Text("안 켜지나요?") }
     }
@@ -337,6 +347,15 @@ class MainActivity : ComponentActivity() {
             settings.scheduleMinuteOfDay = it
             CheckInScheduler.sync(this@MainActivity)
         }
+        var offOn by remember { mutableStateOf(settings.screenOffEnabled) }
+        var offMinutes by remember { mutableIntStateOf(settings.screenOffMinutes) }
+        var showOff by remember { mutableStateOf(false) }
+        val secure = getSystemService(KeyguardManager::class.java).isDeviceSecure
+        if (showOff) DurationPickDialog(offMinutes, secure, onDismiss = { showOff = false }) {
+            showOff = false
+            offMinutes = it
+            settings.screenOffMinutes = it   // 다음에 화면을 끌 때부터
+        }
         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             SwitchRow("잠금 해제 시 자동 실행", auto) { auto = it; settings.autoOnUnlock = it }
             SwitchRow("갤럭시 개근상 자동 교환 (스탬프 7개일 때)", exchange) { exchange = it; settings.autoExchange = it }
@@ -351,15 +370,26 @@ class MainActivity : ComponentActivity() {
                     if (it && getSystemService(KeyguardManager::class.java).isDeviceSecure) lockGuide()
                 })
             }
-            if (on) {
-                if (getSystemService(KeyguardManager::class.java).isDeviceSecure) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("화면 끄면 실행", modifier = Modifier.weight(1f))
+                TextButton(onClick = { showOff = true }) { Text("${durationText(offMinutes)} 뒤") }
+                Switch(offOn, onCheckedChange = {
+                    offOn = it
+                    settings.screenOffEnabled = it
+                    if (it && Build.VERSION.SDK_INT >= 33) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    if (!it) ScreenOffTimer.cancel(this@MainActivity)
+                    if (it && secure) lockGuide()
+                })
+            }
+            if (on || offOn) {
+                if (secure) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("폰이 잠겨 있으면 자동으로 못 하고 알림만 와요", style = MaterialTheme.typography.bodySmall,
                             color = Color.Gray, modifier = Modifier.weight(1f))
                         TextButton(onClick = { lockGuide() }) { Text("방법 보기") }
                     }
                 }
-                SwitchRow("폰 사용 중에도 바로 실행", whileInUse) { whileInUse = it; settings.runWhileInUse = it }
+                if (on) SwitchRow("예약 시간에 폰 사용 중에도 바로 실행", whileInUse) { whileInUse = it; settings.runWhileInUse = it }
                 if (!CheckInScheduler.canExact(this@MainActivity)) {
                     Text("정확한 알람 권한 없음 (몇 분 늦을 수 있음)", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                 }
@@ -395,6 +425,7 @@ class MainActivity : ComponentActivity() {
         Card(Modifier.fillMaxWidth()) {
             var enabled by remember { mutableStateOf(settings.isStoreEnabled(store.id)) }
             val done = remember(tick) { history.isDoneToday(store.id) }
+            val installed = remember(tick) { store.installedPackage(this@MainActivity) != null }
             var startDay by remember { mutableIntStateOf(settings.startDay(store.id)) }
             var showStart by remember { mutableStateOf(false) }
             if (showStart) StartDayDialog(startDay, onDismiss = { showStart = false }) {
@@ -410,6 +441,7 @@ class MainActivity : ComponentActivity() {
                     Column(Modifier.weight(1f)) {
                         Text(store.displayName, style = MaterialTheme.typography.titleMedium)
                         val (status, color) = when {
+                            !installed -> "설치 안 됨" to Color.Gray
                             !enabled -> "꺼짐" to Color.Gray
                             failDays >= 2 -> "${failDays}일째 실패 · 화면이 바뀐 듯" to c.red
                             nextStart != null -> "${nextStart.monthValue}/${nextStart.dayOfMonth}부터 시작" to c.orange
@@ -421,7 +453,7 @@ class MainActivity : ComponentActivity() {
                     Switch(enabled, onCheckedChange = { enabled = it; settings.setStoreEnabled(store.id, it) })
                 }
                 Row {
-                    TextButton(onClick = { run(force = true, onlyStoreId = store.id) }) { Text("실행") }
+                    TextButton(onClick = { run(force = true, onlyStoreId = store.id) }, enabled = installed) { Text("실행") }
                     TextButton(onClick = { showStart = true }) { Text(if (startDay == 1) "시작일: 매일" else "시작일: 매달 ${startDay}일") }
                     if (ScenarioSource.isOverridden(this@MainActivity, store)) {
                         Text("사용자 시나리오", style = MaterialTheme.typography.labelSmall, color = c.blue,
@@ -519,7 +551,7 @@ class MainActivity : ComponentActivity() {
         /** 한글은 주소에서 9배로 길어짐. GitHub 이 받는 주소 길이(약 8천 자)를 안 넘게 */
         const val MAX_ISSUE_TEXT = 700
         // 메뉴 이름은 One UI 8.5 (S23) 기준
-        const val LOCK_INTRO = "예약 시간에 화면이 꺼져 있어도, 아직 잠기지 않았으면 화면을 켜고 출석해요. 잠겨 있으면 앱이 풀 수 없어서 알림만 보내요."
+        const val LOCK_INTRO = "화면이 꺼져 있어도, 아직 잠기지 않았으면 화면을 켜고 출석해요. 잠겨 있으면 앱이 풀 수 없어서 알림만 보내요."
         // 측면 버튼은 신뢰할 수 있는 장소에서도 똑같이 바로 잠금 → 장소와 상관없이 둘 다 추천. 자동 잠금 시간만 장소 밖 이야기
         val LOCK_PLACE = """
             1. 신뢰할 수 있는 장소 추가 (추천)

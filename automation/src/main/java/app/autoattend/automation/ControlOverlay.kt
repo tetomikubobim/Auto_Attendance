@@ -59,6 +59,20 @@ internal class ControlOverlay(private val service: AccessibilityService, private
         root = null
     }
 
+    /**
+     * 실행하는 동안 화면이 저절로 안 꺼지게. 접근성으로 누르는 건 사용자 조작으로 안 쳐서, 화면 꺼짐 시간이
+     * 짧은 폰(15·30초)은 도중에 꺼져 중단됨. 멈춰 둔 동안은 붙잡지 않음.
+     */
+    private fun keepScreenOn(on: Boolean) {
+        val r = root ?: return
+        val lp = params ?: return
+        val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        val flags = if (on) lp.flags or flag else lp.flags and flag.inv()
+        if (flags == lp.flags) return
+        lp.flags = flags
+        runCatching { wm.updateViewLayout(r, lp) }
+    }
+
     /** 화면을 찍는 동안 안 보이게 (block 은 메인 스레드 밖에서 실행) */
     suspend fun <T> hiddenWhile(block: suspend () -> T): T {
         if (root == null) return block()
@@ -76,6 +90,7 @@ internal class ControlOverlay(private val service: AccessibilityService, private
     private fun refresh() {
         if (root == null) return
         val paused = control.paused
+        keepScreenOn(!paused)
         play.setEnabledLook(paused)
         pause.setEnabledLook(!paused)
         retry.setEnabledLook(control.retryEnabled)

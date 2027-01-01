@@ -55,7 +55,7 @@ object ScenarioParser {
                 helperPackages = root.optJSONArray("helperPackages")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
                 setup = root.optJSONArray("setup")?.let { a ->
                     try {
-                        (0 until a.length()).map { a.getJSONObject(it).let { o -> SetupHint(selector(o), o.getString("message")) } }
+                        (0 until a.length()).map { a.getJSONObject(it).let { o -> SetupHint(selector(o), o.getString("message"), o.optLong("waitSec", 0) * 1_000) } }
                     } catch (e: Exception) {
                         throw ScenarioFormatException("setup: ${e.message}")
                     }
